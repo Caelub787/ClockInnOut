@@ -8,6 +8,7 @@ export const today = async (db, biz) =>
  * Every shift with what it earned. This is the only place pay is worked out.
  *   hourly:  time x rate
  *   per_day: the first shift of that day for the job carries the pay
+ *   shift:   a set amount the owner typed in for that one shift
  *   once:    the first shift ever for the job carries the pay
  * A shift that was already paid out keeps carrying the pay even if an earlier one is added later.
  */
@@ -29,6 +30,7 @@ export function payEntries(db, biz, { from = null, to = null, userId = null, ent
       case when r.clock_out is null then 0
            when r.pay_type = 'hourly'
              then round(extract(epoch from r.clock_out - r.clock_in) * r.rate_cents / 3600)
+           when r.pay_type = 'shift' then r.rate_cents
            when r.rn = 1 then r.rate_cents
            else 0 end::int as pay_cents
     from ranked r join users u on u.id = r.user_id join jobs j on j.id = r.job_id

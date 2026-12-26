@@ -5,6 +5,9 @@ import { PAY_TYPES, logChange, ownerOnly } from './business.js';
 import { payEntries, payReport, splitPayment } from './pay.js';
 import { addDays, weekday } from './periods.js';
 
+// One shift can have its own set pay, on top of the ways a job can pay
+const SHIFT_PAY = [...PAY_TYPES, 'shift'];
+
 export const time = Router({ mergeParams: true });
 
 // Locks one person's time in this business so two taps at once can't make a mess
@@ -106,16 +109,20 @@ time.post('/entries', async (req, res) => {
   const userId = body.user_id === undefined ? req.user.id : id(body.user_id, 'person');
   if (!req.isOwner && userId !== req.user.id) throw new HttpError(403, 'You can only add your own time.');
   const note = text(body.note, 'Note', 500, false);
+  const custom = body.pay_type === undefined && body.rate_cents === undefined ? null
+    : { pay_type: oneOf(body.pay_type, SHIFT_PAY, 'pay type'), rate_cents: cents(body.rate_cents) };
+  if (custom && !req.isOwner) throw new HttpError(403, 'Only the owner can change pay.');
   res.json(await tx(async (db) => {
     await lockMember(db, biz.id, userId, !req.isOwner);
     const job = await jobFor(db, biz.id, body.job_id, userId);
+    const pay = custom ?? job;
     const start = await toInstant(db, biz, body.clock_in);
     const end = await toInstant(db, biz, body.clock_out);
     await checkTimes(db, biz, userId, null, start, end);
-    const e = await row(db, `insert into entries (business_id, user_id, job_id, clock_in, clock_out, pay_type, rate_cents, note, edited)
-      values ($1, $2, $3, $4, $5, $6, $7, $8, true) returning id`,
-    [biz.id, userId, job.id, start, end, job.pay_type, job.rate_cents, note]);
-    await logChange(db, req, { entryId: e.id, userId, action: 'added', details: { job: job.name, clock_in: start, clock_out: end } });
+    const e = await row(db, `insert into entries (business_id, user_id, job_id, clock_in, clock_out, pay_type, rate_cents, note, custom_pay, edited)
+      values ($1, $2, $3, $4, $5, $6, $7, $8, $9, true) returning id`,
+    [biz.id, userId, job.id, start, end, pay.pay_type, pay.rate_cents, note, !!custom]);
+    await logChange(db, req, { entryId: e.id, userId, action: 'added', details: { job: job.name, clock_in: start, clock_out: end, ...custom } });
     return e;
   }));
 });
@@ -145,9 +152,11 @@ time.patch('/entries/:eid', async (req, res) => {
     if (body.note !== undefined) e.note = text(body.note, 'Note', 500, false);
     if (body.job_id !== undefined && id(body.job_id, 'job') !== old.job_id) {
       const job = await jobFor(db, biz.id, body.job_id, old.user_id);
-      Object.assign(e, { job_id: job.id, job_name: job.name, pay_type: job.pay_type, rate_cents: job.rate_cents, custom_pay: false });
+      Object.assign(e, { job_id: job.id, job_name: job.name });
+      // Pay the owner set for this one shift stays with it
+      if (old.pay_type !== 'shift') Object.assign(e, { pay_type: job.pay_type, rate_cents: job.rate_cents, custom_pay: false });
     }
-    if (body.pay_type !== undefined) e.pay_type = oneOf(body.pay_type, PAY_TYPES, 'pay type');
+    if (body.pay_type !== undefined) e.pay_type = oneOf(body.pay_type, SHIFT_PAY, 'pay type');
     if (body.rate_cents !== undefined) e.rate_cents = cents(body.rate_cents);
     if (body.pay_type !== undefined || body.rate_cents !== undefined) e.custom_pay = true;
 
@@ -287,7 +296,7 @@ time.post('/pay/mark', ownerOnly, async (req, res) => {
   res.json({ ok: true });
 });
 
-const TYPE = { hourly: 'Hourly', per_day: 'Per day', once: 'One time' };
+const TYPE = { hourly: 'Hourly', per_day: 'Per day', once: 'One time', shift: 'Set amount' };
 time.get('/pay.csv', ownerOnly, async (req, res) => {
   const { period, entries } = await payReport(pool, req.biz, req.query.date ? date(req.query.date) : null);
   const clock = new Intl.DateTimeFormat('en-US', { timeZone: req.biz.timezone, hour: 'numeric', minute: '2-digit', month: 'numeric', day: 'numeric' });

@@ -110,3 +110,11 @@ create table if not exists punches (
   created_at timestamptz not null default now(),
   primary key (user_id, key)
 );
+
+-- A single shift can also pay a set amount. Swaps the old rule for one that allows it.
+do $$ begin
+  if not exists (select 1 from pg_constraint where conname = 'entries_pay_type_v2' and conrelid = 'entries'::regclass) then
+    alter table entries drop constraint if exists entries_pay_type_check;
+    alter table entries add constraint entries_pay_type_v2 check (pay_type in ('hourly', 'per_day', 'once', 'shift'));
+  end if;
+end $$;

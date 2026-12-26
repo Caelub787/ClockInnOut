@@ -19,7 +19,8 @@ const call = (method, path, body) => (method === 'GET' ? get(base() + path) : ap
 const done = async (message) => { closeSheets(); await render(); if (message) toast(message); };
 const jobById = (id) => b.jobs.find((j) => j.id === +id);
 const dot = (color) => html`<i class="dot c${color}"></i>`;
-const TYPE = { hourly: 'Hourly', per_day: 'Set amount per day', once: 'One time for the whole job' };
+const JOB_PAY = { hourly: 'Hourly', per_day: 'Set amount per day', once: 'One time for the whole job' };
+const TYPE = { ...JOB_PAY, shift: 'Set amount' };
 const rateText = (type, c) => money(c) + { hourly: ' an hour', per_day: ' a day', once: ' one time' }[type];
 const options = (list, chosen) => list.map(([v, label]) => html`<option value="${v}" ${String(v) === String(chosen) && html`selected`}>${label}</option>`);
 
@@ -133,7 +134,7 @@ actions.step = ({ kind, to, dir }) => { pick[kind] = to; return render(+(dir ?? 
 const shiftRow = (e, showName) => html`<li><button class="item" data-act="editEntry" data-id="${e.id}">
   ${dot(e.color)}<span class="grow"><strong>${showName && `${e.user_name}, `}${e.job_name}</strong>
     <small>${clock(e.clock_in)} to ${e.clock_out ? clock(e.clock_out) : 'now'}${e.note && `. ${e.note}`}</small>
-    ${(e.edited || e.paid_at) && html`<span>${e.edited && html`<span class="tag">Edited</span>`} ${e.paid_at && html`<span class="tag on">${e.paid_cents < e.pay_cents ? `Paid ${money(e.paid_cents)} of ${money(e.pay_cents)}` : 'Paid'}</span>`}</span>`}</span>
+    ${(e.edited || e.paid_at || e.pay_type === 'shift') && html`<span>${e.pay_type === 'shift' && html`<span class="tag">Set pay</span>`} ${e.edited && html`<span class="tag">Edited</span>`} ${e.paid_at && html`<span class="tag on">${e.paid_cents < e.pay_cents ? `Paid ${money(e.paid_cents)} of ${money(e.pay_cents)}` : 'Paid'}</span>`}</span>`}</span>
   <span class="num">${e.clock_out ? dur(e.minutes) : html`<span class="tag on">Working</span>`}
     ${e.clock_out && html`<small>${e.pay_cents === 0 && e.rate_cents > 0 && e.pay_type !== 'hourly' ? 'Already counted' : money(e.pay_cents)}</small>`}</span>
   <span class="do">${e.paid_at && !b.is_owner ? 'View' : 'Edit'}</span></button></li>`;
@@ -150,14 +151,35 @@ actions.addEntry = ({ who }) => {
     <label>Job<select name="job_id">${options(activeJobs())}</select></label>
     <label>Clock in<input type="datetime-local" name="clock_in" value="${day}T09:00" required></label>
     <label>Clock out<input type="datetime-local" name="clock_out" value="${day}T10:00" required></label>
+    ${b.is_owner && html`<label>Pay<select name="pay" data-change="addPay">${options([['', 'Normal pay for this job'], ['shift', TYPE.shift]])}</select></label>
+      <label data-set hidden>Total pay ($)<input name="rate" inputmode="decimal" autocomplete="off" placeholder="50.00"></label>`}
     <label>Note<input name="note" maxlength="500" placeholder="Optional"></label>
-    <button>Add shift</button></form>`);
+    <div class="row actions"><button>Add shift</button></div></form>`);
 };
 forms.addEntry = async (d) => {
   await call('POST', '/entries', {
     ...(d.user_id && { user_id: +d.user_id }), job_id: +d.job_id, clock_in: d.clock_in, clock_out: d.clock_out, note: d.note,
+    ...(d.pay && { pay_type: d.pay, rate_cents: toCents(d.rate) }),
   });
   await done('Shift added.');
+};
+
+const RATE_LABEL = { hourly: 'Per hour ($)', per_day: 'Per day ($)', once: 'One time ($)', shift: 'Total pay ($)' };
+// Swapping to a set amount starts from what the shift earns now, so an hourly rate never turns into the total by mistake
+actions.shiftPay = (type, el) => {
+  const { was, rate, earned } = el.dataset;
+  const amount = type === was ? rate : type === 'shift' ? earned : '';
+  const input = $('[name=rate]', el.form);
+  input.value = amount ? (amount / 100).toFixed(2) : '';
+  $('[data-rate-label]', el.form).textContent = RATE_LABEL[type];
+  if (!amount) input.focus();
+};
+actions.addPay = (type, el) => {
+  const box = $('[data-set]', el.form);
+  const input = $('input', box);
+  box.hidden = !type;
+  input.required = !!type;
+  if (type) input.focus();
 };
 
 const VERB = {
@@ -171,7 +193,7 @@ function changeRow(c, withJob) {
   const other = c.user_id && c.user_id !== c.actor_id && ` for ${c.user_name}`;
   return html`<li class="change"><p><strong>${c.actor_name}</strong> ${VERB[c.action] ?? c.action}${other}${withJob && d.job && html`, ${d.job}`}${['paid', 'unpaid'].includes(c.action) && html`, ${d.amount != null && `${money(d.amount)} for `}${d.start ? range(d.start, d.end) : d.day ? dayName(d.day) : 'everything owed'}${d.left && ` (${money(d.left)} left)`}`}${c.action === 'rates' && html` (${d.count})`}</p>
     ${d.after && html`<ul>${Object.keys(d.after).map((k) => html`<li>${FIELD[k]}: <s>${show(k, d.before[k])}</s> changed to <b>${show(k, d.after[k])}</b></li>`)}</ul>`}
-    ${d.clock_in && html`<ul><li>${stamp(d.clock_in)} to ${d.clock_out ? stamp(d.clock_out) : 'still open'}</li>${d.paid && html`<li>${money(d.paid)} was already paid</li>`}</ul>`}
+    ${d.clock_in && html`<ul><li>${stamp(d.clock_in)} to ${d.clock_out ? stamp(d.clock_out) : 'still open'}</li>${d.paid && html`<li>${money(d.paid)} was already paid</li>`}${d.pay_type && html`<li>${TYPE[d.pay_type]}: ${money(d.rate_cents)}</li>`}</ul>`}
     <small>${d.at ? `${stamp(d.at)}. No signal, so it was sent ${stamp(c.created_at)}` : stamp(c.created_at)}</small></li>`;
 }
 
@@ -189,8 +211,9 @@ actions.editEntry = async ({ id, from }) => {
       <label>Clock out<input type="datetime-local" name="clock_out" value="${toInput(e.clock_out)}" ${e.clock_out && html`required`}>
         ${!e.clock_out && html`<small>Leave empty to stay clocked in</small>`}</label>
       <label>Note<input name="note" value="${e.note}" maxlength="500" placeholder="Optional"></label>
-      ${b.is_owner && e.pay_type && html`<div class="pair"><label>Pay type<select name="pay_type">${options(Object.entries(TYPE), e.pay_type)}</select></label>
-        <label>Amount ($)<input name="rate" inputmode="decimal" value="${(e.rate_cents / 100).toFixed(2)}" required></label></div>`}
+      ${b.is_owner && e.pay_type && html`<div class="pair"><label>Pay<select name="pay_type" data-change="shiftPay" data-was="${e.pay_type}" data-rate="${e.rate_cents}" data-earned="${e.pay_cents || ''}">
+          ${options([...new Set([e.pay_type, 'hourly', 'shift'])].map((t) => [t, TYPE[t]]), e.pay_type)}</select></label>
+        <label><span data-rate-label>${RATE_LABEL[e.pay_type]}</span><input name="rate" inputmode="decimal" value="${(e.rate_cents / 100).toFixed(2)}" required></label></div>`}
       ${!e.clock_out && e.user_id !== me.id && html`<button type="button" class="plain" data-act="clockOutNow" data-id="${e.id}">Clock ${e.user_name} out now</button>`}
       ${!locked && html`<div class="row actions"><button>Save</button>
         <button type="button" class="plain red" data-act="deleteEntry" data-id="${e.id}" data-paid="${e.paid_at ? e.paid_cents : ''}" data-who="${e.user_id === me.id ? '' : e.user_name}">Delete</button></div>`}
@@ -464,7 +487,7 @@ actions.editJob = ({ id }) => {
   const staff = b.members.filter((m) => m.active);
   sheet(j.id ? 'Edit job' : 'Add a job', html`<form data-form="job" data-id="${j.id ?? ''}">
     <label>Job name<input name="name" value="${j.name}" maxlength="60" placeholder="Mowing for the Smiths" required></label>
-    <label>How it pays<select name="pay_type">${options(Object.entries(TYPE), j.pay_type)}</select>
+    <label>How it pays<select name="pay_type">${options(Object.entries(JOB_PAY), j.pay_type)}</select>
       <small>Per day pays once for each day someone works it. One time pays each person once, no matter how many days it takes.</small></label>
     <label>Amount ($)<input name="rate" inputmode="decimal" value="${j.id ? (j.rate_cents / 100).toFixed(2) : ''}" placeholder="15.00" required></label>
     <fieldset class="colors"><legend>Color</legend>${Array.from({ length: 8 }, (_, i) => html`<label class="c${i}"><input type="radio" name="color" value="${i}" aria-label="Color ${i + 1}" ${i === j.color && html`checked`}></label>`)}</fieldset>

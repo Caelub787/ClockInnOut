@@ -214,6 +214,23 @@ test('paying part of what is owed', async () => {
   for (const i of ids) await dad('DELETE', `/b/${bid}/entries/${i}`);
 });
 
+test('one shift can pay a set amount', async () => {
+  const set = (c, clock_in, clock_out, rate_cents, want) => add(c, hourly, clock_in, clock_out, want, { pay_type: 'shift', rate_cents, user_id: sam.id });
+  await set(sam, '2026-11-02T09:00', '2026-11-02T10:00', 5000, 403);
+  const { id } = await set(dad, '2026-11-02T09:00', '2026-11-02T12:00', 5000);
+  await set(dad, '2026-11-02T13:00', '2026-11-02T14:00', 2500); // same job, same day, both count
+  const third = (await add(sam, hourly, '2026-11-03T09:00', '2026-11-03T10:00')).id;
+  assert.equal((await pay(dad, '2026-11-02')).totals.pay_cents, 5000 + 2500 + 2000);
+  await sam('PATCH', `/b/${bid}/entries/${third}`, { pay_type: 'shift', rate_cents: 9000 }, 403);
+  await dad('PATCH', `/b/${bid}/entries/${third}`, { pay_type: 'shift', rate_cents: 6000 });
+  await dad('PATCH', `/b/${bid}/entries/${id}`, { clock_out: '2026-11-02T12:30', job_id: daily }); // stays $50
+  assert.equal((await pay(dad, '2026-11-02')).totals.pay_cents, 5000 + 2500 + 6000);
+  await dad('PATCH', `/b/${bid}/entries/${third}`, { pay_type: 'hourly', rate_cents: 2000 });
+  assert.equal((await pay(dad, '2026-11-02')).totals.pay_cents, 5000 + 2500 + 2000);
+  await dad('POST', `/b/${bid}/jobs`, job('Nope', 'shift', 100), 400);
+  for (const e of (await pay(dad, '2026-11-02')).entries) await dad('DELETE', `/b/${bid}/entries/${e.id}`);
+});
+
 test('a raise leaves old shifts alone unless asked', async () => {
   await add(sam, hourly, '2026-05-01T09:00', '2026-05-01T10:00');
   const raise = job('Smith', 'hourly', 1500, { rates: { [sam.id]: 2500 } });

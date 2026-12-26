@@ -196,7 +196,7 @@ details label + label { margin-top: .7rem; }
 .mark::after { content: ""; position: absolute; left: 50%; top: 4px; margin-left: -7px; border: 7px solid transparent; border-bottom: 0; border-top-color: var(--yellow); }
 .n1 { transform: translateX(100%); } .n2 { transform: translateX(200%); } .n3 { transform: translateX(300%); }
 
-dialog { width: min(30rem, 100%); max-width: 100%; max-height: 92dvh; margin: auto auto 0; padding: 0 1.1rem calc(1.25rem + env(safe-area-inset-bottom)); border: 0; border-radius: 16px 16px 0 0; background: var(--card); color: var(--ink); overflow-y: auto; scroll-padding-top: 5.5rem; }
+dialog { width: min(30rem, 100%); max-width: 100%; max-height: 92dvh; margin: auto auto 0; padding: 0 1.1rem calc(1.25rem + env(safe-area-inset-bottom)); border: 0; border-radius: 16px 16px 0 0; background: var(--card); color: var(--ink); overflow-y: auto; scroll-padding: 5.5rem 0 7rem; }
 dialog::backdrop { background: rgb(10 16 24 / .55); }
 dialog header { position: sticky; top: 0; z-index: 1; background: var(--card); display: flex; align-items: center; justify-content: space-between; padding: .9rem 0 .5rem; }
 dialog h2 { margin: 0; font-size: 1.35rem; color: var(--link); }

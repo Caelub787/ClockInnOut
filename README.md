@@ -27,6 +27,7 @@ The free Render plan goes to sleep after about 15 minutes of nobody using it. Th
 | Set amount per day | Pays once for each day someone works the job |
 | One time for the whole job | Pays each person once, no matter how many days it takes |
 
+* The owner can give any single shift a set amount instead, when adding it or editing it.
 * You can give one person a different rate on any job.
 * Changing the rate on a job only affects new shifts, unless you check the box to update shifts you have not paid yet.
 * A shift belongs to the day it started. Someone who works past midnight on the last day gets paid in that pay period.
