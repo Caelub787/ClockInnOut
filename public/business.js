@@ -1,6 +1,6 @@
 import {
-  $, actions, addDays, api, ask, clock, closeSheets, dayName, dayShort, dur, forms, html, minsSince,
-  money, range, setZone, sheet, stamp, time12, toast, toCents, toInput, weekOf,
+  $, actions, addDays, api, ask, burst, clock, closeSheets, dayName, dayShort, dur, face, forms, html, minsSince,
+  money, range, setZone, sheet, stamp, time12, timeNow, toast, toCents, toInput, weekOf,
 } from './lib.js';
 import { go, render } from './app.js';
 
@@ -10,6 +10,7 @@ const pick = {};  // which week, person or pay period is being looked at
 let entries = []; // shifts on screen, so a tap can open one
 let shifts = [];
 let report;
+let justPaid = null; // gets the stamp animation once
 
 const base = () => `/b/${b.id}`;
 const call = (method, path, body) => api(method, base() + path, body);
@@ -20,18 +21,33 @@ const TYPE = { hourly: 'Hourly', per_day: 'Set amount per day', once: 'One time 
 const rateText = (type, c) => money(c) + { hourly: ' an hour', per_day: ' a day', once: ' one time' }[type];
 const options = (list, chosen) => list.map(([v, label]) => html`<option value="${v}" ${String(v) === String(chosen) && html`selected`}>${label}</option>`);
 
+// Left to right order of the pages, so moving between them slides the right way
+const TABS = ['clock', 'hours', 'schedule', 'pay', 'manage'];
+const tabOf = (path) => (path.split('/')[3] === 'changes' ? 'manage' : path.split('/')[3] ?? 'clock');
+export function rank(path) {
+  if (!path.startsWith('/b/')) return path === '/account' ? 0.5 : path === '/' ? 0 : -1;
+  return 1 + TABS.indexOf(tabOf(path)) + (path.endsWith('/changes') ? 0.5 : 0);
+}
+export function markTab(nav, path) {
+  if (!path.startsWith(`/b/${nav.dataset.biz}`)) return;
+  const at = Math.max(0, TABS.indexOf(tabOf(path)));
+  nav.querySelectorAll('a').forEach((a, i) => (i === at ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current')));
+  $('.mark', nav).className = `mark n${at}`;
+}
+
 export async function businessView(id, tab, user) {
   me = user;
   if (b?.id !== id) for (const k of Object.keys(pick)) delete pick[k];
   b = await api('GET', `/b/${id}`);
   setZone(b.timezone);
-  const tabs = [['clock', 'Clock'], ['hours', 'Hours'], ['schedule', 'Schedule'], ['pay', 'Pay'], ['manage', b.is_owner ? 'Manage' : 'More']];
+  const labels = ['Clock', 'Hours', 'Schedule', 'Pay', b.is_owner ? 'Manage' : 'More'];
   const views = { clock: clockView, hours: hoursView, schedule: scheduleView, pay: payView, manage: manageView, changes: changesView };
   if (!views[tab] || (tab === 'changes' && !b.is_owner)) tab = 'clock';
   const body = await views[tab]();
+  const at = TABS.indexOf(tab === 'changes' ? 'manage' : tab);
   return html`<header class="top"><a href="/" class="back">Home</a><h1>${b.name}</h1></header>
     <main>${body}</main>
-    <nav class="tabs">${tabs.map(([key, label]) => html`<a href="${base()}/${key}" ${(key === tab || (tab === 'changes' && key === 'manage')) && html`aria-current="page"`}>${label}</a>`)}</nav>`;
+    <nav class="tabs" data-biz="${b.id}"><div>${TABS.map((key, i) => html`<a href="${base()}/${key}" ${i === at && html`aria-current="page"`}>${labels[i]}</a>`)}<i class="mark n${at}"></i></div></nav>`;
 }
 
 /* ---------- Clock ---------- */
@@ -45,21 +61,21 @@ function clockView() {
     ${b.outstanding?.length > 0 && html`<a class="notice" href="${base()}/pay" data-act="openPeriod" data-day="${b.outstanding[0].start}">
       <strong>Pay is ready for ${range(b.outstanding[0].start, b.outstanding[0].end)}</strong>
       <span>${b.outstanding[0].owed_cents >= 0 ? `You owe ${money(b.outstanding[0].owed_cents)}.` : 'Someone was paid too much.'} Tap to see who gets what.</span></a>`}
-    ${open ? html`<section class="punch on">
-        <p>${dot(on.color)}${on.name}</p>
+    ${open ? html`<section class="punch on">${face(timeNow())}
+        <p class="now">${dot(on.color)}${on.name}</p>
         <strong class="big" id="timer" data-since="${open.clock_in}">${dur(mins)}</strong>
         <p>Clocked in at ${clock(open.clock_in)}</p>
         <button class="out" data-act="punch" data-do="out">Clock out</button>
         <button class="ghost" data-act="editEntry" data-id="open">Fix the time or add a note</button>
       </section>
       ${mins > 720 && html`<p class="note">You have been clocked in for ${dur(mins)}. If you forgot to clock out, tap "Fix the time" and put in when you stopped.</p>`}`
-    : html`<section class="punch"><strong class="big">Clocked out</strong>
+    : html`<section class="punch">${face(timeNow())}<strong class="big">Clocked out</strong>
         <p>${jobs.length ? 'Tap a job to clock in' : b.is_owner ? 'Add a job first, then you can clock in' : 'There are no jobs yet. The owner needs to add one.'}</p>
         ${!jobs.length && b.is_owner && html`<button data-act="editJob">Add a job</button>`}</section>`}
-    ${others.length > 0 && html`<h2>${open ? 'Switch to another job' : 'Jobs'}</h2>
-      <ul class="list">${others.map((j) => html`<li><button class="item" data-act="punch" data-do="${open ? 'switch' : 'in'}" data-id="${j.id}">
-        ${dot(j.color)}<span class="grow"><strong>${j.name}</strong><small>${rateText(j.pay_type, j.rate_cents)}${j.notes && `. ${j.notes}`}</small></span>
-        <span class="do">${open ? 'Switch' : 'Clock in'}</span></button></li>`)}</ul>`}
+    ${others.length > 0 && html`<section class="menu"><h2>${open ? 'Switch to another job' : 'Jobs'}</h2>
+      <ul>${others.map((j) => html`<li><button class="item" data-act="punch" data-do="${open ? 'switch' : 'in'}" data-id="${j.id}">
+        ${dot(j.color)}<span class="grow"><strong>${j.name}</strong><small><b>${rateText(j.pay_type, j.rate_cents)}</b>${j.notes && `. ${j.notes}`}</small></span>
+        <span class="do">${open ? 'Switch' : 'Clock in'}</span></button></li>`)}</ul></section>`}
     ${b.working.length > 0 && html`<h2>Working right now</h2><ul class="list">${b.working.map((w) => html`<li class="item">
         ${dot(w.color)}<span class="grow"><strong>${w.name}</strong><small>${w.job_name} since ${clock(w.clock_in)}</small></span>
         <span class="num">${dur(minsSince(w.clock_in))}</span></li>`)}</ul>`}`;
@@ -72,6 +88,7 @@ setInterval(() => {
 actions.punch = async (d) => {
   const r = await call('POST', '/punch', { action: d.do, ...(d.id && { job_id: +d.id }) });
   navigator.vibrate?.(40);
+  burst({ in: 'In!', switch: 'Switch!', out: 'Out!' }[d.do]);
   await done(d.do === 'in' ? `Clocked in to ${jobById(d.id).name}.`
     : d.do === 'switch' ? `Switched to ${jobById(d.id).name}.`
       : r.discarded ? 'Clocked out. That was under a minute, so it was not saved.' : 'Clocked out.');
@@ -79,9 +96,9 @@ actions.punch = async (d) => {
 
 /* ---------- Hours ---------- */
 const stepper = (kind, label, prev, next) => html`<div class="stepper">
-  <button class="plain" data-act="step" data-kind="${kind}" data-to="${prev}" aria-label="Go back">&larr;</button><strong>${label}</strong>
-  <button class="plain" data-act="step" data-kind="${kind}" data-to="${next}" aria-label="Go forward">&rarr;</button></div>`;
-actions.step = ({ kind, to }) => { pick[kind] = to; return render(); };
+  <button class="plain" data-act="step" data-kind="${kind}" data-dir="-1" data-to="${prev}" aria-label="Go back">&larr;</button><strong>${label}</strong>
+  <button class="plain" data-act="step" data-kind="${kind}" data-dir="1" data-to="${next}" aria-label="Go forward">&rarr;</button></div>`;
+actions.step = ({ kind, to, dir }) => { pick[kind] = to; return render(+(dir ?? 0)); };
 
 const shiftRow = (e, showName) => html`<li><button class="item" data-act="editEntry" data-id="${e.id}">
   ${dot(e.color)}<span class="grow"><strong>${showName && `${e.user_name}, `}${e.job_name}</strong>
@@ -99,12 +116,12 @@ async function hoursView() {
   return html`${stepper('week', range(week, addDays(week, 6)), addDays(week, -7), addDays(week, 7))}
     ${b.is_owner && html`<label class="inline">Show<select data-change="pickPerson">
       ${options([['', 'Everyone'], ...b.members.map((m) => [m.id, m.name + (m.active ? '' : ' (left)')])], pick.person ?? '')}</select></label>`}
-    <dl class="stats"><div><dt>Hours</dt><dd>${dur(total)}</dd></div><div><dt>Earned</dt><dd>${money(pay)}</dd></div></dl>
+    <dl class="stats"><div><dt>Hours</dt><dd data-mins="${total}">${dur(total)}</dd></div><div><dt>Earned</dt><dd data-money="${pay}">${money(pay)}</dd></div></dl>
     ${days.map((day) => html`<h2>${dayName(day)}</h2><ul class="list">${entries.filter((e) => e.day === day).map((e) => shiftRow(e, b.is_owner && !pick.person))}</ul>`)}
     ${!days.length && html`<p class="empty">No hours this week.</p>`}
     <button class="plain" data-act="addEntry">Add a missed shift</button>`;
 }
-actions.pickPerson = (v) => { pick.person = v; return render(); };
+actions.pickPerson = (v) => { pick.person = v; return render(0); };
 
 const activeJobs = (extra) => b.jobs.filter((j) => !j.archived || j.id === extra).map((j) => [j.id, j.name]);
 const people = (extra) => b.members.filter((m) => m.active || m.id === extra).map((m) => [m.id, m.name]);
@@ -236,26 +253,26 @@ async function payView() {
   const top = html`${stepper('pay', range(period.start, period.end), report.prev, report.next)}
     <p class="muted center">${ended ? 'This pay period is over' : `This pay period ends ${dayShort(period.end)}`}</p>`;
   if (!b.is_owner) return html`${top}
-    <dl class="stats"><div><dt>Hours</dt><dd>${dur(t.minutes)}</dd></div><div><dt>Earned</dt><dd>${money(t.pay_cents)}</dd></div><div><dt>Still owed to you</dt><dd>${money(t.owed_cents)}</dd></div></dl>
-    ${people[0] ? html`<h2>By job</h2><section class="card">${jobLines(people[0].jobs)}</section>
+    <dl class="stats"><div><dt>Hours</dt><dd data-mins="${t.minutes}">${dur(t.minutes)}</dd></div><div><dt>Earned</dt><dd data-money="${t.pay_cents}">${money(t.pay_cents)}</dd></div><div><dt>Still owed to you</dt><dd data-money="${t.owed_cents}">${money(t.owed_cents)}</dd></div></dl>
+    ${people[0] ? html`<h2>By job</h2><section class="receipt">${jobLines(people[0].jobs)}</section>
       <h2>Shifts</h2><ul class="list">${entries.map((e) => dated(e))}</ul>` : html`<p class="empty">Nothing earned in this pay period yet.</p>`}`;
 
   return html`${top}
     ${others.length > 0 && html`<h2>Other pay periods with money owed</h2><ul class="list">${others.map((p) => html`<li><button class="item" data-act="step" data-kind="pay" data-to="${p.start}">
       <span class="grow">${range(p.start, p.end)}</span><span class="num">${money(p.owed_cents)}</span></button></li>`)}</ul>`}
-    <dl class="stats"><div><dt>${ended ? 'You owe' : 'You owe so far'}</dt><dd>${money(t.owed_cents)}</dd></div>
-      <div><dt>Total pay</dt><dd>${money(t.pay_cents)}</dd></div><div><dt>Hours</dt><dd>${dur(t.minutes)}</dd></div></dl>
+    <dl class="stats"><div><dt>${ended ? 'You owe' : 'You owe so far'}</dt><dd data-money="${t.owed_cents}">${money(t.owed_cents)}</dd></div>
+      <div><dt>Total pay</dt><dd data-money="${t.pay_cents}">${money(t.pay_cents)}</dd></div><div><dt>Hours</dt><dd data-mins="${t.minutes}">${dur(t.minutes)}</dd></div></dl>
     ${report.still_in.length > 0 && html`<p class="note">Still clocked in and not counted yet: ${report.still_in.join(', ')}.</p>`}
     ${people.length ? html`<h2>Who gets paid</h2>
-      ${people.map((p) => html`<section class="card"><div class="cardtop"><strong class="grow">${p.name}</strong><strong class="num">${money(p.pay_cents)}</strong></div>
+      ${people.map((p) => html`<section class="receipt"><div class="cardtop"><strong class="grow">${p.name}</strong><strong class="num">${money(p.pay_cents)}</strong></div>
         ${jobLines(p.jobs)}
         ${p.owed_cents > 0 && html`${p.paid_cents > 0 && html`<p class="muted">Already paid ${money(p.paid_cents)}</p>`}
           <button data-act="markPaid" data-id="${p.user_id}">Mark ${money(p.owed_cents)} as paid</button>`}
         ${p.owed_cents < 0 && html`<p class="note">Hours changed after you paid. ${p.name} got ${money(-p.owed_cents)} too much.</p>
           <button class="plain" data-act="markPaid" data-id="${p.user_id}">Mark as settled</button>`}
-        ${p.owed_cents === 0 && p.pay_cents > 0 && html`<p class="paidline"><span class="tag on">Paid</span></p>`}
+        ${p.owed_cents === 0 && p.pay_cents > 0 && html`<p class="stamp ${justPaid === p.user_id ? 'fresh' : ''}">Paid</p>`}
         ${p.paid_cents > 0 && html`<button class="link" data-act="undoPaid" data-id="${p.user_id}">Undo payment</button>`}</section>`)}
-      <h2>Total for each job</h2><section class="card">${jobLines(jobs)}</section>`
+      <h2>Total for each job</h2><section class="receipt">${jobLines(jobs)}</section>`
     : html`<p class="empty">Nobody has worked in this pay period yet.</p>`}
     ${own && html`<h2>Your own work</h2><section class="card">${jobLines(own.jobs)}<p class="muted">Not counted in what you owe.</p></section>`}
     ${entries.length > 0 && html`<details><summary>All shifts in this pay period</summary><ul class="list">${entries.map((e) => dated(e))}</ul></details>
@@ -267,7 +284,12 @@ const mark = (p, paid) => call('POST', '/pay/mark', {
   user_id: p.user_id, start: report.period.start, end: report.period.end, paid, owed_cents: p.owed_cents,
 });
 const person = (id) => report.people.find((p) => p.user_id === +id);
-actions.markPaid = async ({ id }) => { await mark(person(id), true); await done('Marked as paid.'); };
+actions.markPaid = async ({ id }) => {
+  await mark(person(id), true);
+  justPaid = +id;
+  await done('Marked as paid.');
+  justPaid = null;
+};
 actions.undoPaid = async ({ id }) => {
   const p = person(id);
   if (!await ask('Undo payment?', `This marks everything for ${p.name} in this pay period as not paid.`, 'Undo payment')) return;
@@ -313,7 +335,7 @@ const peopleList = () => html`<ul class="list">${b.members.map((m) => html`<li c
 actions.shareInvite = async () => {
   const url = inviteLink();
   if (navigator.share) {
-    try { await navigator.share({ title: b.name, text: `Join ${b.name} on ClockInnOut`, url }); } catch { /* they closed the share menu */ }
+    try { await navigator.share({ title: b.name, text: `Join ${b.name} on Clock In N Out`, url }); } catch { /* they closed the share menu */ }
     return;
   }
   try {

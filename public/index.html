@@ -3,19 +3,20 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>ClockInnOut</title>
+<title>Clock In N Out</title>
 <meta name="description" content="Clock in and out, see your hours, and know what everyone is owed.">
-<meta name="theme-color" content="#eceff3" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#12171e" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#c8102e" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#8f0b20" media="(prefers-color-scheme: dark)">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/icon-180.png">
-<meta name="apple-mobile-web-app-title" content="ClockInnOut">
+<meta name="apple-mobile-web-app-title" content="Clock In N Out">
+<link rel="preload" href="/fugaz-one.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/style.css">
 <script type="module" src="/app.js"></script>
 </head>
 <body>
-<div id="app"><p class="loading">Loading...</p></div>
+<div id="app"><div class="splash"><svg class="face" viewBox="0 0 200 200" aria-hidden="true"><circle class="rim" cx="100" cy="100" r="92"/><path class="ticks" d="M100 18v14M100 168v14M18 100h14M168 100h14"/><g class="hour"><path d="M100 104V58"/></g><g class="minute"><path d="M100 104V36"/></g><g class="sweep"><path d="M100 118V48M86 54 100 26 114 54Z"/></g><circle class="pin" cx="100" cy="100" r="7"/></svg><p id="splash">Loading...</p><i class="palms"></i></div></div>
 <div id="toast" role="status" aria-live="polite"></div>
 <noscript>This app needs JavaScript turned on.</noscript>
 </body>

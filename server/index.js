@@ -7,4 +7,4 @@ if (!process.env.DATABASE_URL) {
 }
 await migrate();
 const port = process.env.PORT || 3000;
-createApp().listen(port, () => console.log(`ClockInnOut is running on port ${port}`));
+createApp().listen(port, () => console.log(`Clock In N Out is running on port ${port}`));

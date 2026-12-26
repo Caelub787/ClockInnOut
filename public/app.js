@@ -1,5 +1,5 @@
-import { $, actions, api, ApiError, closeSheets, forms, html, setZone, sheet, toast } from './lib.js';
-import { businessView, periodFields, readPeriod } from './business.js';
+import { $, actions, api, ApiError, closeSheets, countUp, face, forms, html, setZone, sheet, toast } from './lib.js';
+import { businessView, markTab, periodFields, rank, readPeriod } from './business.js';
 
 let user = null;
 let turn = 0;
@@ -22,10 +22,45 @@ document.addEventListener('click', (e) => {
   go(a.getAttribute('href'));
 });
 
-export async function render() {
+const skeleton = html`<main class="skel" aria-label="Loading"><i class="tall"></i><i class="line"></i><i></i><i></i><i></i></main>`;
+
+// Puts a new page in place. The tab bar stays put so its marker can slide.
+function swap(view, slide) {
+  const t = document.createElement('template');
+  t.innerHTML = view;
+  const nav = $('.tabs', app);
+  const next = $('.tabs', t.content);
+  if (nav && next && nav.dataset.biz === next.dataset.biz) {
+    markTab(nav, location.pathname);
+    next.remove();
+    for (const el of [...app.children]) if (el !== nav) el.remove();
+    nav.before(t.content);
+  } else app.replaceChildren(t.content);
+  if (slide === undefined) return;
+  const main = $('main', app);
+  main.classList.add('enter', slide > 0 ? 'fwd' : slide < 0 ? 'rev' : 'rise');
+  countUp(main);
+}
+
+/*
+ * slide: 1 comes in from the right, -1 from the left, 0 from below.
+ * Leave it out to refresh the page someone is already on without moving anything.
+ */
+let shown = null;
+export async function render(slide) {
   const mine = ++turn;
   const path = location.pathname;
+  if (path !== shown) slide = shown === null ? 0 : Math.sign(rank(path) - rank(shown));
   let view;
+  let wait;
+  if (slide !== undefined && shown !== null) {
+    if ($('.tabs', app)) markTab($('.tabs', app), path);
+    $('main', app)?.classList.add('leave');
+    // Only shows up when the page takes a moment to load
+    wait = setTimeout(() => {
+      $('main', app)?.replaceWith(Object.assign(document.createElement('template'), { innerHTML: skeleton }).content);
+    }, 180);
+  }
   try {
     if (!user && !['/login', '/signup', '/reset'].includes(path)) {
       user = (await api('GET', '/me')).user;
@@ -37,6 +72,7 @@ export async function render() {
     else view = await ({ '/login': loginView, '/signup': signupView, '/reset': resetView, '/account': accountView }[path] ?? homeView)();
   } catch (err) {
     if (mine !== turn) return;
+    clearTimeout(wait);
     if (err.status === 401) {
       user = null;
       if (path !== '/') sessionStorage.next = path;
@@ -46,11 +82,13 @@ export async function render() {
     view = html`<main class="narrow front"><h1>That did not load</h1><p>${err instanceof ApiError ? err.message : 'Something went wrong.'}</p>
       <div class="row"><button data-act="retry">Try again</button><a class="button plain" href="/">Go home</a></div></main>`;
   }
+  clearTimeout(wait);
   // Someone may have moved to another page while this one was loading
   if (mine !== turn) return;
-  app.innerHTML = view;
+  shown = path;
+  swap(view, slide);
 }
-actions.retry = render;
+actions.retry = () => render(0);
 
 const signedIn = (data) => {
   user = data.user;
@@ -59,10 +97,10 @@ const signedIn = (data) => {
   return go(next, true);
 };
 
-const front = (title, body) => html`<main class="narrow front"><img src="/icon.svg" alt="" width="64" height="64"><h1>${title}</h1>${body}</main>`;
+const front = (title, body) => html`<main class="narrow front">${title ? html`<h1>${title}</h1>` : html`<div class="logo">${face()}<h1><small>Clock</small>In N Out</h1></div>`}${body}</main><i class="palms" aria-hidden="true"></i>`;
 const invited = () => sessionStorage.next?.startsWith('/join/') && html`<p class="note">You were invited to a business. Get into your account and you can join it.</p>`;
 
-const loginView = () => front('ClockInnOut', html`${invited()}
+const loginView = () => front('', html`<p class="tagline">Fresh hours. Never frozen.</p>${invited()}
   <form data-form="login">
     <label>Email<input name="email" type="email" autocomplete="username" required></label>
     <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
@@ -100,7 +138,7 @@ forms.reset = async (d) => {
 async function homeView() {
   const list = await api('GET', '/businesses');
   return html`<header class="top"><h1>Hi, ${user.name.split(' ')[0]}</h1><a href="/account">Account</a></header>
-  <main>
+  <main class="home">
     ${list.length ? html`<ul class="list">${list.map((b) => html`<li><a class="item" href="/b/${b.id}">
         <span class="grow"><strong>${b.name}</strong>
           <small>${b.is_owner ? `You own this. ${b.people} ${b.people === 1 ? 'person' : 'people'}` : `Run by ${b.owner_name}`}</small></span>
@@ -110,7 +148,7 @@ async function homeView() {
       <button data-act="newBusiness" class="${list.length ? 'plain' : ''}">Create a business</button>
       <button data-act="joinBusiness" class="plain">Join with a code</button>
     </div>
-  </main>`;
+  </main><i class="palms" aria-hidden="true"></i>`;
 }
 
 actions.newBusiness = () => sheet('Create a business', html`<form data-form="newBusiness">
@@ -138,7 +176,7 @@ forms.joinCode = async (d) => {
 async function joinView(code) {
   const b = await api('GET', '/join/' + code);
   return front(`Join ${b.name}?`, html`<p>${b.owner_name} runs this business. They will be able to see and change the hours you clock here.</p>
-    <button data-act="join" data-code="${code}">Join</button><p><a href="/">Not now</a></p>`);
+    <button data-act="join" data-code="${code}">Join</button><p class="center"><a href="/">Not now</a></p>`);
 }
 actions.join = async ({ code }) => {
   const { id } = await api('POST', '/join', { code: decodeURIComponent(code) });
@@ -169,6 +207,6 @@ if ('serviceWorker' in navigator) {
 }
 // Catch up when someone comes back to the app after a while, but never while they are typing
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && user && !$('dialog') && !document.activeElement?.matches('input, select, textarea')) render();
+  if (!document.hidden && user && !$('dialog[open]') && !document.activeElement?.matches('input, select, textarea')) render();
 });
 render();

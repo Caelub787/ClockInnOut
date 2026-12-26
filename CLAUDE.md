@@ -6,6 +6,10 @@ Family clock in and out PWA. Node, Express and Postgres on the server, plain Jav
 * The owner does not want to confirm changes. When a change is made and tested, commit it and push it to GitHub right away.
 * Keep wording in the app plain and short. Do not use dashes to separate words or phrases.
 
+## The look
+* The name is a joke on a California burger chain. Red, white and yellow, menu board jobs, receipt pay cards, palm trees. Keep the art our own and never copy their real logo.
+* New pages should slide in, show a loading state, and respect the reduced motion setting. `render()` in `public/app.js` and the Motion part of `public/style.css` handle this.
+
 ## Things to know
 * All pay math lives in `server/pay.js`. Do not work out pay anywhere else.
 * Times are saved to the minute. Days and pay periods follow the time zone of the business, not the phone.

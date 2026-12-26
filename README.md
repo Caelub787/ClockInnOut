@@ -1,4 +1,4 @@
-# ClockInnOut
+# Clock In N Out
 
 A clock in and out app for small family businesses. It runs in the browser and can be added to your home screen like a normal app.
 
@@ -53,3 +53,7 @@ Tests need an empty Postgres database, and they wipe it:
 ```
 TEST_DATABASE_URL=postgres://localhost/clock_test npm test
 ```
+
+## Credits
+
+The sign lettering is Fugaz One by LatinoType, used under the SIL Open Font License. See `licenses/`. The look is a friendly joke. This app has nothing to do with any restaurant.
