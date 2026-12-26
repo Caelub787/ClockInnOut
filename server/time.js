@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { pool, row, rows, tx } from './db.js';
 import { HttpError, bad, cents, clockTime, date, id, oneOf, text, wallTime } from './check.js';
 import { PAY_TYPES, logChange, ownerOnly } from './business.js';
-import { payEntries, payReport } from './pay.js';
+import { payEntries, payReport, splitPayment } from './pay.js';
 import { addDays, weekday } from './periods.js';
 
 export const time = Router({ mergeParams: true });
@@ -128,7 +128,7 @@ async function lockEntry(db, req) {
   const e = await row(db, `select e.*, j.name as job_name from entries e join jobs j on j.id = e.job_id
     where e.id = $1 and e.deleted_at is null for update of e`, [req.params.eid]);
   if (!e) throw new HttpError(404, 'That shift was deleted.');
-  if (e.paid_at && !req.isOwner) throw new HttpError(403, 'This shift was already paid. Ask the owner to change it.');
+  if (e.paid_at && !req.isOwner) throw new HttpError(403, 'This shift has a payment on it. Ask the owner to change it.');
   return e;
 }
 
@@ -254,22 +254,34 @@ time.get('/pay', async (req, res) => {
   res.json(await payReport(pool, req.biz, day, req.isOwner ? null : req.user.id));
 });
 
+/*
+ * Records or undoes a payment. It can cover one shift (entry_id), a pay period (start and end),
+ * or everything the person is owed (neither). Leave out amount_cents to pay all of it.
+ */
 time.post('/pay/mark', ownerOnly, async (req, res) => {
   const { biz, body } = req;
   const userId = id(body.user_id, 'person');
-  const [start, end] = [date(body.start), date(body.end)];
+  const scope = body.entry_id !== undefined ? { entryId: id(body.entry_id, 'shift') }
+    : body.start !== undefined ? { from: date(body.start), to: date(body.end) } : {};
   await tx(async (db) => {
     await lockMember(db, biz.id, userId, false);
-    const list = (await payEntries(db, biz, { from: start, to: end, userId })).filter((e) => e.clock_out);
+    const list = (await payEntries(db, biz, { ...scope, userId })).filter((e) => e.clock_out);
+    if (scope.entryId && !list.length) throw new HttpError(404, 'That shift was not found.');
+    const where = scope.entryId ? { job: list[0].job_name, day: list[0].day } : scope.from ? { start: scope.from, end: scope.to } : {};
+    const log = (action, amount, extra) =>
+      logChange(db, req, { entryId: scope.entryId, userId, action, details: { ...where, amount, ...extra } });
     if (body.paid === true) {
       const owed = list.reduce((n, e) => n + e.pay_cents - e.paid_cents, 0);
       if (owed !== body.owed_cents) throw new HttpError(409, 'The hours just changed. Check the new total and try again.');
-      for (const e of list)
-        await db.query('update entries set paid_cents = $1, paid_at = coalesce(paid_at, now()) where id = $2', [e.pay_cents, e.id]);
-      await logChange(db, req, { userId, action: 'paid', details: { start, end, amount: owed } });
+      const amount = body.amount_cents === undefined ? owed : cents(body.amount_cents);
+      if (amount !== owed && amount > owed) throw bad('That is more than you owe.');
+      if (amount !== owed && amount < 1) throw bad('Type an amount above zero.');
+      for (const e of splitPayment(list, amount))
+        await db.query('update entries set paid_cents = $1, paid_at = coalesce(paid_at, now()) where id = $2', [e.paid_cents, e.id]);
+      await log('paid', amount, amount < owed && { left: owed - amount });
     } else {
       await db.query('update entries set paid_cents = null, paid_at = null where id = any($1)', [list.map((e) => e.id)]);
-      await logChange(db, req, { userId, action: 'unpaid', details: { start, end } });
+      await log('unpaid', list.reduce((n, e) => n + e.paid_cents, 0));
     }
   });
   res.json({ ok: true });

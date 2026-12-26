@@ -38,6 +38,40 @@ export function payEntries(db, biz, { from = null, to = null, userId = null, ent
   [biz.id, biz.timezone, userId, from, to, entryId]);
 }
 
+/*
+ * Spreads a payment over shifts, oldest first, and returns the new paid amount for each one that changes.
+ * If hours were cut on a shift after it was paid, the extra moves over to the other shifts.
+ */
+export function splitPayment(entries, amount) {
+  const owed = entries.reduce((n, e) => n + e.pay_cents - e.paid_cents, 0);
+  if (amount === owed) return entries.map((e) => ({ id: e.id, paid_cents: e.pay_cents }));
+  const changes = [];
+  let left = amount;
+  for (const e of entries) {
+    if (e.paid_cents <= e.pay_cents) continue;
+    left += e.paid_cents - e.pay_cents;
+    changes.push({ id: e.id, paid_cents: e.pay_cents });
+  }
+  for (const e of [...entries].sort((a, b) => a.clock_in - b.clock_in || a.id - b.id)) {
+    const part = Math.min(left, e.pay_cents - e.paid_cents);
+    if (part <= 0) continue;
+    left -= part;
+    changes.push({ id: e.id, paid_cents: e.paid_cents + part });
+  }
+  return changes;
+}
+
+// What each person is owed right now, counting every pay period
+async function balances(db, biz, userId) {
+  const found = new Map();
+  for (const e of await payEntries(db, biz, { userId })) {
+    if (e.user_id === biz.owner_id) continue;
+    if (!found.has(e.user_id)) found.set(e.user_id, { user_id: e.user_id, name: e.user_name, owed_cents: 0 });
+    found.get(e.user_id).owed_cents += e.pay_cents - e.paid_cents;
+  }
+  return [...found.values()].filter((p) => p.owed_cents !== 0).sort((a, b) => a.name.localeCompare(b.name));
+}
+
 function addUp(entries) {
   const people = new Map();
   const jobs = new Map();
@@ -79,6 +113,7 @@ export async function payReport(db, biz, day, userId = null) {
     prev: periodFor(biz, addDays(period.start, -1)).start,
     next: periodFor(biz, addDays(period.end, 1)).start,
     people, jobs,
+    balances: await balances(db, biz, userId),
     own: addUp(own).people[0] ?? null,
     totals: { minutes: sum('minutes'), pay_cents: sum('pay_cents'), paid_cents: sum('paid_cents'), owed_cents: sum('owed_cents') },
     still_in: entries.filter((e) => !e.clock_out).map((e) => e.user_name),

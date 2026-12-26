@@ -31,6 +31,7 @@ The free Render plan goes to sleep after about 15 minutes of nobody using it. Th
 * Changing the rate on a job only affects new shifts, unless you check the box to update shifts you have not paid yet.
 * A shift belongs to the day it started. Someone who works past midnight on the last day gets paid in that pay period.
 * When a pay period ends, the total shows up at the top of the owner's Clock page until it is marked as paid.
+* You can pay part of what someone is owed: part of one shift, part of a pay period, or part of everything they are owed. It goes to the oldest shifts first.
 * If hours change after you paid, the app shows only the difference.
 * The owner's own hours are shown but not counted in what they owe.
 

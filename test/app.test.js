@@ -175,6 +175,45 @@ test('owner can fix and delete anyone\'s shifts', async () => {
   await dad('DELETE', `/b/${bid}/entries/${w.id}`);
 });
 
+test('paying part of what is owed', async () => {
+  const ids = [];
+  for (const d of ['09-01', '09-02', '10-05']) ids.push((await add(sam, hourly, `2026-${d}T09:00`, `2026-${d}T11:00`)).id); // $40 each
+  const mark = (body, want) => dad('POST', `/b/${bid}/pay/mark`, { user_id: sam.id, paid: true, ...body }, want);
+  const sep = { start: '2026-09-01', end: '2026-09-30' };
+  const paid = async () => {
+    const list = await dad('GET', `/b/${bid}/entries?from=2026-09-01&to=2026-10-31&user=${sam.id}`);
+    return ids.map((i) => list.find((e) => e.id === i).paid_cents);
+  };
+  // Part of a pay period goes to the oldest shift first
+  await mark({ ...sep, owed_cents: 8000, amount_cents: 5000 });
+  assert.deepEqual(await paid(), [4000, 1000, 0]);
+  let r = await pay(dad, '2026-09-01');
+  assert.equal(r.totals.owed_cents, 3000);
+  assert.equal((await dad('GET', `/b/${bid}`)).outstanding.find((p) => p.start === '2026-09-01').owed_cents, 3000);
+  assert.equal((await pay(sam, '2026-09-01')).totals.owed_cents, 3000);
+  // Part of one shift
+  await mark({ entry_id: ids[2], owed_cents: 4000, amount_cents: 1500 });
+  assert.deepEqual(await paid(), [4000, 1000, 1500]);
+  await mark({ ...sep, owed_cents: 3000, amount_cents: 3001 }, 400);
+  await mark({ ...sep, owed_cents: 3000, amount_cents: 0 }, 400);
+  await mark({ ...sep, owed_cents: 8000, amount_cents: 100 }, 409);
+  await mark({ user_id: dad.id, entry_id: ids[2], owed_cents: 2500 }, 404);
+  // A shift that shrinks after it was paid passes the extra along
+  await dad('PATCH', `/b/${bid}/entries/${ids[0]}`, { clock_out: '2026-09-01T10:00' });
+  await mark({ ...sep, owed_cents: 1000, amount_cents: 400 });
+  assert.deepEqual(await paid(), [2000, 3400, 1500]);
+  // Toward everything, across pay periods
+  r = await pay(dad, '2026-09-01');
+  const total = r.balances.find((p) => p.user_id === sam.id).owed_cents;
+  await mark({ owed_cents: total, amount_cents: total - 1 });
+  assert.equal((await pay(sam, '2026-09-01')).balances[0].owed_cents, 1);
+  await sam('PATCH', `/b/${bid}/entries/${ids[2]}`, { note: 'x' }, 403);
+  // Undo just one shift, then clean up
+  await mark({ entry_id: ids[2], paid: false });
+  assert.equal((await paid())[2], 0);
+  for (const i of ids) await dad('DELETE', `/b/${bid}/entries/${i}`);
+});
+
 test('a raise leaves old shifts alone unless asked', async () => {
   await add(sam, hourly, '2026-05-01T09:00', '2026-05-01T10:00');
   const raise = job('Smith', 'hourly', 1500, { rates: { [sam.id]: 2500 } });

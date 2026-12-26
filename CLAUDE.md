@@ -19,3 +19,4 @@ Family clock in and out PWA. Node, Express and Postgres on the server, plain Jav
 * `npm test` needs `TEST_DATABASE_URL` pointing at an empty Postgres database. It gets wiped.
 * Punches must work with no signal. `public/offline.js` saves each one on the phone with a key and the real time, then sends them in order. `/punch` counts each key once. Load pages with `get()` from that file, not `api('GET')`, so they open offline.
 * The owner can edit, delete and add shifts for anyone, paid or not, from the Clock, Hours and Pay pages. Workers can only change their own unpaid shifts.
+* Payments live on each shift as `paid_cents`, which can be less than what it earned. `splitPayment()` in `server/pay.js` decides which shifts a payment covers.
