@@ -102,3 +102,11 @@ create table if not exists shifts (
   note text not null default ''
 );
 create index if not exists shifts_business on shifts (business_id, day);
+
+-- Every punch a phone sends has its own key, so sending it twice on bad signal only counts once
+create table if not exists punches (
+  user_id int not null references users on delete cascade,
+  key text not null,
+  created_at timestamptz not null default now(),
+  primary key (user_id, key)
+);

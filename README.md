@@ -34,6 +34,15 @@ The free Render plan goes to sleep after about 15 minutes of nobody using it. Th
 * If hours change after you paid, the app shows only the difference.
 * The owner's own hours are shown but not counted in what they owe.
 
+## No signal
+
+Clocking in, switching and clocking out all work with no service. The tap is saved on the phone with the real time and sent when the phone has signal and the app is open. Pages that were opened before show the last saved copy.
+
+* Open the app once with signal first, on each phone, and open the business. After that it works offline.
+* Fixing times, adding missed shifts, and everything the owner manages still need signal.
+* The owner's history shows both the real time and when it was sent.
+* If a saved tap can't be used, like when it lands on top of another shift, the app says so and keeps it on screen.
+
 ## Someone forgot their password
 
 In Render, open the app, go to **Environment** and copy `RESET_KEY`. Then open `/reset` in the app, type their email, the key and a new password. Keep the key to yourself, since it works on any account.

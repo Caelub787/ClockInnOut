@@ -16,3 +16,4 @@ Family clock in and out PWA. Node, Express and Postgres on the server, plain Jav
 * Every change to a shift must add a row to `changes` so the owner can see it.
 * Never send one worker the pay rate of another worker.
 * `npm test` needs `TEST_DATABASE_URL` pointing at an empty Postgres database. It gets wiped.
+* Punches must work with no signal. `public/offline.js` saves each one on the phone with a key and the real time, then sends them in order. `/punch` counts each key once. Load pages with `get()` from that file, not `api('GET')`, so they open offline.

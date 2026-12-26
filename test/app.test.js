@@ -181,6 +181,37 @@ test('spreadsheet can not run formulas', async () => {
   assert.match(csv, /"Sam","Smith","2026-07-01","7\/1, 9:00 AM".*,1,"Hourly",25,25,0,"'=1\+1"/);
 });
 
+test('punches saved with no signal', async () => {
+  const day = 86_400_000, hour = 3_600_000;
+  const now = Date.now();
+  const punch = (body, want) => sam('POST', `/b/${bid}/punch`, { sent_at: Date.now(), ...body }, want);
+  const list = async () => {
+    const { rows } = await pool.query(`select job_id, clock_in, clock_out from entries
+      where user_id = $1 and deleted_at is null and clock_in > now() - interval '6 days' order by clock_in`, [sam.id]);
+    return rows.map((r) => [r.job_id, r.clock_in && Math.round((now - r.clock_in) / 60_000), r.clock_out && Math.round((now - r.clock_out) / 60_000)]);
+  };
+  const near = (got, want) => got.forEach((r, i) => r.forEach((v, k) => assert.ok(v === want[i][k] || Math.abs(v - want[i][k]) <= 1, JSON.stringify(got))));
+  await punch({ action: 'in', job_id: hourly, key: 'a', at: now - 5 * hour });
+  await punch({ action: 'in', job_id: hourly, key: 'a', at: now - 5 * hour }); // the reply got lost and it was sent again
+  await punch({ action: 'switch', job_id: daily, key: 'b', at: now - 3 * hour });
+  await punch({ action: 'out', key: 'c', at: now - hour });
+  await punch({ action: 'out', key: 'c', at: now - hour });
+  near(await list(), [[hourly, 300, 180], [daily, 180, 60]]);
+  const [log] = await dad('GET', `/b/${bid}/changes`);
+  assert.ok(Math.abs(Date.parse(log.details.at) - (now - hour)) < 1000, 'owner sees the real time');
+
+  await punch({ action: 'in', job_id: hourly, key: 'd', at: now - 4 * hour }, 409); // lands on top of a saved shift
+  await punch({ action: 'out', key: 'e', at: now - hour }, 409);
+  await punch({ action: 'in', job_id: hourly, key: 'f', at: now - 20 * day }, 400);
+  await punch({ action: 'in', job_id: hourly, key: 'g', at: now + day }, 400);
+
+  // This phone's clock is a day fast, but it still knows it was 30 minutes ago
+  await punch({ action: 'switch', job_id: hourly, key: 'h', at: now + day - hour / 2, sent_at: now + day });
+  await punch({ action: 'out', key: 'i', at: now - 2 * hour }, 409);
+  await punch({ action: 'out', key: 'j', at: now - 10 * 60_000 });
+  near((await list()).slice(2), [[hourly, 30, 10]]);
+});
+
 test('removing someone and resetting passwords', async () => {
   const { invite_code } = await dad('GET', `/b/${bid}`);
   await sam('POST', `/b/${bid}/punch`, { action: 'in', job_id: hourly });

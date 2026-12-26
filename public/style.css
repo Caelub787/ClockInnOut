@@ -255,3 +255,6 @@ details[open] > :not(summary) { animation: rise .3s var(--ease); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after, dialog::backdrop { animation-duration: .01s !important; animation-delay: 0s !important; animation-iteration-count: 1 !important; transition-duration: .01s !important; }
 }
+
+.note ul { margin: .3rem 0; }
+.note.bad { background: var(--card); color: var(--ink); border: 2px solid var(--red); display: grid; gap: .4rem; justify-items: start; }

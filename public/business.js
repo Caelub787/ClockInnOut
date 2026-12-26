@@ -2,7 +2,8 @@ import {
   $, actions, addDays, api, ask, burst, clock, closeSheets, dayName, dayShort, dur, face, forms, html, minsSince,
   money, range, setZone, sheet, stamp, time12, timeNow, toast, toCents, toInput, weekOf,
 } from './lib.js';
-import { go, render } from './app.js';
+import { go, render, sync } from './app.js';
+import { dismiss, get, pending, problems, savePunch, state, withPending } from './offline.js';
 
 let b;            // the business on screen
 let me;
@@ -13,7 +14,7 @@ let report;
 let justPaid = null; // gets the stamp animation once
 
 const base = () => `/b/${b.id}`;
-const call = (method, path, body) => api(method, base() + path, body);
+const call = (method, path, body) => (method === 'GET' ? get(base() + path) : api(method, base() + path, body));
 const done = async (message) => { closeSheets(); await render(); if (message) toast(message); };
 const jobById = (id) => b.jobs.find((j) => j.id === +id);
 const dot = (color) => html`<i class="dot c${color}"></i>`;
@@ -38,7 +39,7 @@ export function markTab(nav, path) {
 export async function businessView(id, tab, user) {
   me = user;
   if (b?.id !== id) for (const k of Object.keys(pick)) delete pick[k];
-  b = await api('GET', `/b/${id}`);
+  b = withPending(await get(`/b/${id}`));
   setZone(b.timezone);
   const labels = ['Clock', 'Hours', 'Schedule', 'Pay', b.is_owner ? 'Manage' : 'More'];
   const views = { clock: clockView, hours: hoursView, schedule: scheduleView, pay: payView, manage: manageView, changes: changesView };
@@ -46,9 +47,24 @@ export async function businessView(id, tab, user) {
   const body = await views[tab]();
   const at = TABS.indexOf(tab === 'changes' ? 'manage' : tab);
   return html`<header class="top"><a href="/" class="back">Home</a><h1>${b.name}</h1></header>
-    <main>${body}</main>
+    <main>${signal()}${body}</main>
     <nav class="tabs" data-biz="${b.id}"><div>${TABS.map((key, i) => html`<a href="${base()}/${key}" ${i === at && html`aria-current="page"`}>${labels[i]}</a>`)}<i class="mark n${at}"></i></div></nav>`;
 }
+
+/* ---------- No signal ---------- */
+const DID = { in: 'Clock in to', switch: 'Switch to', out: 'Clock out' };
+const punchText = (p) => `${DID[p.action]}${p.job_id ? ` ${jobById(p.job_id)?.name ?? 'a job'}` : ''}, ${stamp(p.at)}`;
+function signal() {
+  const waiting = state.failed ? pending(b.id) : [];
+  return html`${waiting.length ? html`<section class="note"><strong>No connection. Saved on this phone.</strong>
+      <ul>${waiting.map((p) => html`<li>${punchText(p)}</li>`)}</ul>
+      <p>These send on their own when you have signal and the app is open.</p></section>`
+    : state.stale && html`<p class="note">No connection. This is what was saved last time. You can still clock in and out.</p>`}
+    ${problems(b.id).map((p) => html`<section class="note bad"><strong>This did not go through</strong><p>${punchText(p)}</p><p>${p.reason}</p>
+      <p>If the time is missing, add it on the Hours page.</p>
+      <button class="plain" data-act="dismissProblem" data-key="${p.key}">Got it</button></section>`)}`;
+}
+actions.dismissProblem = ({ key }) => { dismiss(key); return render(undefined, true); };
 
 /* ---------- Clock ---------- */
 function clockView() {
@@ -66,7 +82,8 @@ function clockView() {
         <strong class="big" id="timer" data-since="${open.clock_in}">${dur(mins)}</strong>
         <p>Clocked in at ${clock(open.clock_in)}</p>
         <button class="out" data-act="punch" data-do="out">Clock out</button>
-        <button class="ghost" data-act="editEntry" data-id="open">Fix the time or add a note</button>
+        ${open.pending && state.failed ? html`<p>You can fix the time once this sends.</p>`
+          : html`<button class="ghost" data-act="editEntry" data-id="open" ${open.pending && html`disabled`}>Fix the time or add a note</button>`}
       </section>
       ${mins > 720 && html`<p class="note">You have been clocked in for ${dur(mins)}. If you forgot to clock out, tap "Fix the time" and put in when you stopped.</p>`}`
     : html`<section class="punch">${face(timeNow())}<strong class="big">Clocked out</strong>
@@ -86,12 +103,16 @@ setInterval(() => {
 }, 5000);
 
 actions.punch = async (d) => {
-  const r = await call('POST', '/punch', { action: d.do, ...(d.id && { job_id: +d.id }) });
+  // Saved on the phone first, so it counts from this second even if the signal is bad
+  savePunch({ biz: b.id, action: d.do, ...(d.id && { job_id: +d.id }) });
   navigator.vibrate?.(40);
   burst({ in: 'In!', switch: 'Switch!', out: 'Out!' }[d.do]);
-  await done(d.do === 'in' ? `Clocked in to ${jobById(d.id).name}.`
+  const message = d.do === 'in' ? `Clocked in to ${jobById(d.id).name}.`
     : d.do === 'switch' ? `Switched to ${jobById(d.id).name}.`
-      : r.discarded ? 'Clocked out. That was under a minute, so it was not saved.' : 'Clocked out.');
+      : 'Clocked out.';
+  await render(undefined, true);
+  toast(message);
+  sync();
 };
 
 /* ---------- Hours ---------- */
@@ -156,7 +177,7 @@ function changeRow(c, withJob) {
   return html`<li class="change"><p><strong>${c.actor_name}</strong> ${VERB[c.action] ?? c.action}${other}${withJob && d.job && html`, ${d.job}`}${c.action === 'paid' && html`, ${money(d.amount)} for ${range(d.start, d.end)}`}${c.action === 'unpaid' && html`, ${range(d.start, d.end)}`}${c.action === 'rates' && html` (${d.count})`}</p>
     ${d.after && html`<ul>${Object.keys(d.after).map((k) => html`<li>${FIELD[k]}: <s>${show(k, d.before[k])}</s> changed to <b>${show(k, d.after[k])}</b></li>`)}</ul>`}
     ${d.clock_in && html`<ul><li>${stamp(d.clock_in)} to ${d.clock_out ? stamp(d.clock_out) : 'still open'}</li></ul>`}
-    <small>${stamp(c.created_at)}</small></li>`;
+    <small>${d.at ? `${stamp(d.at)}. No signal, so it was sent ${stamp(c.created_at)}` : stamp(c.created_at)}</small></li>`;
 }
 
 actions.editEntry = async ({ id }) => {

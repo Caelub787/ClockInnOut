@@ -24,6 +24,7 @@ export async function api(method, path, body) {
       method,
       headers: body ? { 'Content-Type': 'application/json' } : {},
       body: body && JSON.stringify(body),
+      signal: AbortSignal.timeout?.(75_000),
     });
     data = await res.json();
   } catch {

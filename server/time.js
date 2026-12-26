@@ -20,33 +20,62 @@ async function jobFor(db, bizId, jobId, userId, allowArchived = false) {
   return job;
 }
 
+const LATE = 2 * 60_000;
+/*
+ * When a punch really happened. Phones save punches with no signal and send them later.
+ * If the phone's clock is off, go by how long ago it was instead of what the phone says.
+ */
+function punchTime({ at, sent_at }) {
+  const now = Date.now();
+  if (at === undefined) return { at: new Date(now), late: false };
+  if (!Number.isSafeInteger(at) || !Number.isSafeInteger(sent_at) || at > sent_at + LATE) throw bad('That time is not valid.');
+  const time = Math.min(now, Math.abs(now - sent_at) < LATE ? at : now - (sent_at - at));
+  if (now - time > 14 * 86_400_000) throw bad('That is more than 2 weeks old.');
+  return { at: new Date(time), late: now - time > LATE };
+}
+
 time.post('/punch', async (req, res) => {
   const action = oneOf(req.body.action, ['in', 'switch', 'out'], 'action');
   const note = req.body.note === undefined ? undefined : text(req.body.note, 'Note', 500, false);
+  const key = req.body.key === undefined ? null : text(req.body.key, 'Key', 64);
+  const { at, late } = punchTime(req.body);
+  const when = late ? { at } : {};
   const { biz, user } = req;
   res.json(await tx(async (db) => {
     await lockMember(db, biz.id, user.id);
-    const open = await row(db, `select e.*, j.name as job_name from entries e join jobs j on j.id = e.job_id
-      where e.business_id = $1 and e.user_id = $2 and clock_out is null and deleted_at is null`, [biz.id, user.id]);
-    if (action === 'in' && open) throw new HttpError(409, 'You are already clocked in.');
-    if (action !== 'in' && !open) throw new HttpError(409, 'You are not clocked in.');
-    const job = action === 'out' ? null : await jobFor(db, biz.id, req.body.job_id, user.id);
-    if (open && job?.id === open.job_id) throw new HttpError(409, 'You are already on that job.');
+    if (key) {
+      const { rowCount } = await db.query('insert into punches (user_id, key) values ($1, $2) on conflict do nothing', [user.id, key]);
+      if (!rowCount) return { ok: true, discarded: false };
+    }
+    const open = await row(db, `select e.*, j.name as job_name, e.clock_in > $3 as after from entries e join jobs j on j.id = e.job_id
+      where e.business_id = $1 and e.user_id = $2 and clock_out is null and deleted_at is null`, [biz.id, user.id, at]);
+    if (open?.after) throw new HttpError(409, `You were already clocked in to ${open.job_name} after that.`);
+    if (action === 'out' && !open) throw new HttpError(409, 'You were not clocked in.');
+    // A phone with no signal can be behind, so a keyed punch just means "I am on this job now"
+    if (!key && action === 'in' && open) throw new HttpError(409, 'You are already clocked in.');
+    if (!key && action === 'switch' && !open) throw new HttpError(409, 'You are not clocked in.');
+    const job = action === 'out' ? null : await jobFor(db, biz.id, req.body.job_id, user.id, late);
+    if (open && job?.id === open.job_id) {
+      if (key) return { ok: true, discarded: false };
+      throw new HttpError(409, 'You are already on that job.');
+    }
 
     let discarded = false;
     if (open) {
-      const done = await row(db, `update entries set clock_out = greatest(clock_in, date_trunc('minute', now())),
-        note = coalesce($2, note) where id = $1 returning clock_in, clock_out`, [open.id, note ?? null]);
+      const done = await row(db, `update entries set clock_out = greatest(clock_in, date_trunc('minute', $3::timestamptz)),
+        note = coalesce($2, note) where id = $1 returning clock_in, clock_out`, [open.id, note ?? null, at]);
       // A tap on the wrong job that gets fixed right away should not leave an empty shift behind
       discarded = +done.clock_in === +done.clock_out && (action === 'switch' || open.pay_type === 'hourly');
       if (discarded) await db.query('update entries set deleted_at = now() where id = $1', [open.id]);
-      await logChange(db, req, { entryId: open.id, userId: user.id, action: discarded ? 'discarded' : 'out', details: { job: open.job_name } });
+      await logChange(db, req, { entryId: open.id, userId: user.id, action: discarded ? 'discarded' : 'out', details: { job: open.job_name, ...when } });
     }
     if (job) {
+      const start = new Date(Math.floor(+at / 60_000) * 60_000);
+      await checkTimes(db, biz, user.id, null, start, null);
       const e = await row(db, `insert into entries (business_id, user_id, job_id, clock_in, pay_type, rate_cents)
-        values ($1, $2, $3, date_trunc('minute', now()), $4, $5) returning id`,
-      [biz.id, user.id, job.id, job.pay_type, job.rate_cents]);
-      await logChange(db, req, { entryId: e.id, userId: user.id, action: 'in', details: { job: job.name } });
+        values ($1, $2, $3, $4, $5, $6) returning id`,
+      [biz.id, user.id, job.id, start, job.pay_type, job.rate_cents]);
+      await logChange(db, req, { entryId: e.id, userId: user.id, action: 'in', details: { job: job.name, ...when } });
     }
     return { ok: true, discarded };
   }));

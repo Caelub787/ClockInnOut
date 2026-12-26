@@ -1,4 +1,5 @@
 import { $, actions, api, ApiError, closeSheets, countUp, face, forms, html, setZone, sheet, toast } from './lib.js';
+import { clearCache, flush, get, hooks, pending, setWho, startPage, state } from './offline.js';
 import { businessView, markTab, periodFields, rank, readPeriod } from './business.js';
 
 let user = null;
@@ -47,8 +48,11 @@ function swap(view, slide) {
  * Leave it out to refresh the page someone is already on without moving anything.
  */
 let shown = null;
-export async function render(slide) {
+let loading = false;
+export async function render(slide, saved = false) {
   const mine = ++turn;
+  loading = true;
+  startPage(saved);
   const path = location.pathname;
   if (path !== shown) slide = shown === null ? 0 : Math.sign(rank(path) - rank(shown));
   let view;
@@ -63,8 +67,11 @@ export async function render(slide) {
   }
   try {
     if (!user && !['/login', '/signup', '/reset'].includes(path)) {
-      user = (await api('GET', '/me')).user;
+      const found = (await get('/me')).user;
       if (mine !== turn) return;
+      user = found;
+      setWho(user);
+      sync();
     }
     const m = path.match(/^\/b\/(\d+)(?:\/(\w+))?$/);
     if (m) view = await businessView(+m[1], m[2] ?? 'clock', user);
@@ -75,6 +82,7 @@ export async function render(slide) {
     clearTimeout(wait);
     if (err.status === 401) {
       user = null;
+      clearCache();
       if (path !== '/') sessionStorage.next = path;
       return go(path.startsWith('/join/') ? '/signup' : '/login', true);
     }
@@ -85,13 +93,38 @@ export async function render(slide) {
   clearTimeout(wait);
   // Someone may have moved to another page while this one was loading
   if (mine !== turn) return;
+  loading = false;
   shown = path;
   swap(view, slide);
 }
+
+// Redraws without getting in the way of someone who is typing
+const refresh = (saved) => {
+  if (user && !loading && !document.activeElement?.matches('main :is(input, select, textarea)')) return render(undefined, saved);
+};
+hooks.fresh = () => refresh(true);
+
+// Sends any clock ins and outs that were saved with no signal
+export async function sync() {
+  if (!user || !pending().length) return;
+  const before = state.failed;
+  const { sent, discarded } = await flush();
+  if (discarded) toast('Clocked out. That was under a minute, so it was not saved.');
+  else if (before && sent && !state.failed) toast('Back online. Your clock ins and outs were sent.');
+  if (sent) await refresh(false);
+  else if (state.failed !== before) await refresh(true);
+}
+addEventListener('online', async () => {
+  if (pending().length) await sync();
+  else if (state.stale) refresh(false);
+});
+setInterval(sync, 30_000);
 actions.retry = () => render(0);
 
 const signedIn = (data) => {
   user = data.user;
+  setWho(user);
+  sync();
   const next = sessionStorage.next || '/';
   delete sessionStorage.next;
   return go(next, true);
@@ -136,13 +169,16 @@ forms.reset = async (d) => {
 };
 
 async function homeView() {
-  const list = await api('GET', '/businesses');
+  const list = await get('/businesses');
+  // Keep a copy of each one so it can open later with no signal
+  if (!state.stale) for (const b of list) get(`/b/${b.id}`).catch(() => {});
   return html`<header class="top"><h1>Hi, ${user.name.split(' ')[0]}</h1><a href="/account">Account</a></header>
   <main class="home">
+    ${state.stale && html`<p class="note">No connection. This is what was saved last time.</p>`}
     ${list.length ? html`<ul class="list">${list.map((b) => html`<li><a class="item" href="/b/${b.id}">
         <span class="grow"><strong>${b.name}</strong>
           <small>${b.is_owner ? `You own this. ${b.people} ${b.people === 1 ? 'person' : 'people'}` : `Run by ${b.owner_name}`}</small></span>
-        ${b.working_on && html`<span class="tag on">On ${b.working_on}</span>`}</a></li>`)}</ul>`
+        ${pending(b.id).length > 0 ? html`<span class="tag">Waiting to send</span>` : b.working_on && html`<span class="tag on">On ${b.working_on}</span>`}</a></li>`)}</ul>`
       : html`<section class="empty"><h2>No businesses yet</h2><p>Start one if you pay people for work. If someone else runs it, join with the invite they sent you.</p></section>`}
     <div class="row">
       <button data-act="newBusiness" class="${list.length ? 'plain' : ''}">Create a business</button>
@@ -196,9 +232,17 @@ const accountView = () => html`<header class="top"><a href="/" class="back">Home
       <button>Change password</button></form>
     <button class="plain" data-act="logout">Log out</button>
   </main>`;
-forms.profile = async (d) => { user = (await api('PATCH', '/me', d)).user; toast('Saved.'); };
+forms.profile = async (d) => { user = (await api('PATCH', '/me', d)).user; setWho(user); toast('Saved.'); };
 forms.password = async (d, form) => { await api('POST', '/me/password', d); form.reset(); toast('Password changed.'); };
-actions.logout = async () => { await api('POST', '/auth/logout', {}); user = null; setZone(undefined); go('/login'); };
+actions.logout = async () => {
+  if (pending().length) return toast('You have clock ins or outs that are not sent yet. Wait until you have signal, then log out.', 6000);
+  await api('POST', '/auth/logout', {});
+  clearCache();
+  user = null;
+  setWho(null);
+  setZone(undefined);
+  go('/login');
+};
 
 if ('serviceWorker' in navigator) {
   const had = !!navigator.serviceWorker.controller;
@@ -207,6 +251,8 @@ if ('serviceWorker' in navigator) {
 }
 // Catch up when someone comes back to the app after a while, but never while they are typing
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && user && !$('dialog[open]') && !document.activeElement?.matches('input, select, textarea')) render();
+  if (document.hidden || !user) return;
+  sync();
+  if (!$('dialog[open]')) refresh(false);
 });
 render();
