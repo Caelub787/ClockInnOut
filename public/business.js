@@ -11,7 +11,7 @@ const pick = {};  // which week, person or pay period is being looked at
 let entries = []; // shifts on screen, so a tap can open one
 let shifts = [];
 let report;
-const openPeople = new Set(); // whose shifts are folded out on the Pay page
+const openPeople = new Set(); // whose shifts are folded out
 let justPaid = null; // gets the stamp animation once
 
 const base = () => `/b/${b.id}`;
@@ -24,8 +24,9 @@ const rateText = (type, c) => money(c) + { hourly: ' an hour', per_day: ' a day'
 const options = (list, chosen) => list.map(([v, label]) => html`<option value="${v}" ${String(v) === String(chosen) && html`selected`}>${label}</option>`);
 
 // Left to right order of the pages, so moving between them slides the right way
-const TABS = ['clock', 'hours', 'schedule', 'pay', 'manage'];
-const tabOf = (path) => (path.split('/')[3] === 'changes' ? 'manage' : path.split('/')[3] ?? 'clock');
+const TABS = ['clock', 'schedule', 'pay', 'manage'];
+const SAME = { changes: 'manage', hours: 'pay' }; // hours used to be its own page
+const tabOf = (path) => SAME[path.split('/')[3]] ?? path.split('/')[3] ?? 'clock';
 export function rank(path) {
   if (!path.startsWith('/b/')) return path === '/account' ? 0.5 : path === '/' ? 0 : -1;
   return 1 + TABS.indexOf(tabOf(path)) + (path.endsWith('/changes') ? 0.5 : 0);
@@ -38,7 +39,7 @@ export function markTab(nav, path) {
 }
 
 const ICONS = [
-  'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18ZM12 7v5l3.5 2', 'M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01',
+  'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18ZM12 7v5l3.5 2',
   'M4 6h16v14H4ZM4 11h16M8 3v5M16 3v5', 'M5 3h14v18l-3.5-2-3.5 2-3.5-2L5 21ZM9 8h6M9 12h6',
   'M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4',
 ];
@@ -49,11 +50,11 @@ export async function businessView(id, tab, user) {
   if (b?.id !== id) for (const k of Object.keys(pick)) delete pick[k];
   b = withPending(await get(`/b/${id}`));
   setZone(b.timezone);
-  const labels = ['Clock', 'Hours', 'Schedule', 'Pay', b.is_owner ? 'Manage' : 'More'];
-  const views = { clock: clockView, hours: hoursView, schedule: scheduleView, pay: payView, manage: manageView, changes: changesView };
+  const labels = ['Clock', 'Schedule', 'Hours & Pay', b.is_owner ? 'Manage' : 'More'];
+  const views = { clock: clockView, schedule: scheduleView, pay: payView, hours: payView, manage: manageView, changes: changesView };
   if (!views[tab] || (tab === 'changes' && !b.is_owner)) tab = 'clock';
   const body = await views[tab]();
-  const at = TABS.indexOf(tab === 'changes' ? 'manage' : tab);
+  const at = TABS.indexOf(SAME[tab] ?? tab);
   return html`<header class="top"><a href="/" class="back">Home</a><h1>${b.name}</h1></header>
     <main>${signal()}${body}</main>
     <nav class="tabs" data-biz="${b.id}"><div>${TABS.map((key, i) => html`<a href="${base()}/${key}" ${i === at && html`aria-current="page"`}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[i]}"/></svg>${labels[i]}</a>`)}<i class="mark n${at}"></i></div></nav>`;
@@ -69,7 +70,7 @@ function signal() {
       <p>These send on their own when you have signal and the app is open.</p></section>`
     : state.stale && html`<p class="note">No connection. This is what was saved last time. You can still clock in and out.</p>`}
     ${problems(b.id).map((p) => html`<section class="note bad"><strong>This did not go through</strong><p>${punchText(p)}</p><p>${p.reason}</p>
-      <p>If the time is missing, add it on the Hours page.</p>
+      <p>If the time is missing, add it on the Hours & Pay page.</p>
       <button class="plain" data-act="dismissProblem" data-key="${p.key}">Got it</button></section>`)}`;
 }
 actions.dismissProblem = ({ key }) => { dismiss(key); return render(undefined, true); };
@@ -123,7 +124,7 @@ actions.punch = async (d) => {
   sync();
 };
 
-/* ---------- Hours ---------- */
+/* ---------- Shifts ---------- */
 const stepper = (kind, label, prev, next) => html`<div class="stepper">
   <button class="plain" data-act="step" data-kind="${kind}" data-dir="-1" data-to="${prev}" aria-label="Go back">&larr;</button><strong>${label}</strong>
   <button class="plain" data-act="step" data-kind="${kind}" data-dir="1" data-to="${next}" aria-label="Go forward">&rarr;</button></div>`;
@@ -137,32 +138,15 @@ const shiftRow = (e, showName) => html`<li><button class="item" data-act="editEn
     ${e.clock_out && html`<small>${e.pay_cents === 0 && e.rate_cents > 0 && e.pay_type !== 'hourly' ? 'Already counted' : money(e.pay_cents)}</small>`}</span>
   <span class="do">${e.paid_at && !b.is_owner ? 'View' : 'Edit'}</span></button></li>`;
 
-async function hoursView() {
-  const week = pick.week ?? weekOf(b.today);
-  entries = await call('GET', `/entries?from=${week}&to=${addDays(week, 6)}${pick.person ? `&user=${pick.person}` : ''}`);
-  const total = entries.reduce((n, e) => n + e.minutes, 0);
-  const pay = entries.reduce((n, e) => n + e.pay_cents, 0);
-  const days = [...new Set(entries.map((e) => e.day))];
-  return html`${stepper('week', range(week, addDays(week, 6)), addDays(week, -7), addDays(week, 7))}
-    ${b.is_owner && html`<label class="inline">Show<select data-change="pickPerson">
-      ${options([['', 'Everyone'], ...b.members.map((m) => [m.id, m.name + (m.active ? '' : ' (left)')])], pick.person ?? '')}</select></label>`}
-    ${b.is_owner && entries.length > 0 && html`<p class="muted">Tap any shift to change or delete it.</p>`}
-    <dl class="stats"><div><dt>Hours</dt><dd data-mins="${total}">${dur(total)}</dd></div><div><dt>Earned</dt><dd data-money="${pay}">${money(pay)}</dd></div></dl>
-    ${days.map((day) => html`<h2>${dayName(day)}</h2><ul class="list">${entries.filter((e) => e.day === day).map((e) => shiftRow(e, b.is_owner && !pick.person))}</ul>`)}
-    ${!days.length && html`<p class="empty">No hours this week.</p>`}
-    <button class="plain" data-act="addEntry">Add a missed shift</button>`;
-}
-actions.pickPerson = (v) => { pick.person = v; return render(0); };
-
 const activeJobs = (extra) => b.jobs.filter((j) => !j.archived || j.id === extra).map((j) => [j.id, j.name]);
 const people = (extra) => b.members.filter((m) => m.active || m.id === extra).map((m) => [m.id, m.name]);
 
 actions.addEntry = ({ who }) => {
   if (!activeJobs().length) return toast('There are no jobs yet.');
-  // Start on the week or pay period being looked at, unless it is the current one
-  const day = who ? (report.ended ? report.period.start : b.today) : pick.week && pick.week !== weekOf(b.today) ? pick.week : b.today;
+  // Start in the pay period being looked at
+  const day = report?.ended ? report.period.start : b.today;
   sheet('Add a missed shift', html`<form data-form="addEntry">
-    ${b.is_owner && html`<label>Person<select name="user_id">${options(people(+who || +pick.person), who || pick.person || me.id)}</select></label>`}
+    ${b.is_owner && html`<label>Person<select name="user_id">${options(people(+who), who || me.id)}</select></label>`}
     <label>Job<select name="job_id">${options(activeJobs())}</select></label>
     <label>Clock in<input type="datetime-local" name="clock_in" value="${day}T09:00" required></label>
     <label>Clock out<input type="datetime-local" name="clock_out" value="${day}T10:00" required></label>
@@ -198,7 +182,7 @@ actions.editEntry = async ({ id, from }) => {
   const history = await call('GET', `/entries/${e.id}/changes`);
   sheet(locked ? 'Shift' : 'Edit shift', html`${e.user_name && b.is_owner && html`<p class="muted">${e.user_name}</p>`}
     ${e.paid_at && html`<p class="note">${locked ? 'This shift has a payment on it. Ask the owner if something needs to change.'
-      : 'This shift has a payment on it. If you change it, the difference will show up on the Pay page.'}</p>`}
+      : 'This shift has a payment on it. If you change it, the difference will show up in what you owe.'}</p>`}
     <form data-form="editEntry" data-id="${e.id}"><fieldset ${locked && html`disabled`}>
       <label>Job<select name="job_id">${options(activeJobs(e.job_id), e.job_id)}</select></label>
       <label>Clock in<input type="datetime-local" name="clock_in" value="${toInput(e.clock_in)}" required></label>
@@ -233,7 +217,7 @@ const shiftPayment = (e) => {
   const left = e.pay_cents - e.paid_cents;
   return (left > 0 || e.paid_cents > 0) && html`<section class="payment"><h3>Payment</h3>
     ${e.paid_cents > 0 ? paidSoFar(e.paid_cents, left) : html`<p>${money(left)} owed for this shift</p>`}
-    <div class="row">${left > 0 && html`<button type="button" class="plain" data-act="payShift" data-id="${e.id}">Pay all or part</button>`}
+    <div class="row">${left > 0 && html`<button type="button" class="plain" data-act="payShift" data-id="${e.id}">Pay ${money(left)}</button>`}
       ${e.paid_cents > 0 && html`<button type="button" class="link" data-act="undoShift" data-id="${e.id}">Undo payment</button>`}</div></section>`;
 };
 actions.clockOutNow = async ({ id }) => {
@@ -242,7 +226,7 @@ actions.clockOutNow = async ({ id }) => {
 };
 actions.deleteEntry = async ({ id, paid, who }) => {
   if (!await ask(who ? `Delete this shift for ${who}?` : 'Delete this shift?',
-    `${paid ? `You already paid ${money(+paid)} for this shift. Deleting it takes that payment off the Pay page too. ` : ''}The hours will be taken off. ${b.is_owner ? 'It stays in the history.' : 'The owner can still see that it was deleted.'}`,
+    `${paid ? `You already paid ${money(+paid)} for this shift. Deleting it takes that payment off too. ` : ''}The hours will be taken off. ${b.is_owner ? 'It stays in the history.' : 'The owner can still see that it was deleted.'}`,
     'Delete', true)) return;
   await call('DELETE', `/entries/${id}`);
   await done('Shift deleted.');
@@ -304,14 +288,16 @@ async function payView() {
     <dl class="stats"><div><dt>Hours</dt><dd data-mins="${t.minutes}">${dur(t.minutes)}</dd></div><div><dt>Earned</dt><dd data-money="${t.pay_cents}">${money(t.pay_cents)}</dd></div><div><dt>Still owed to you</dt><dd data-money="${t.owed_cents}">${money(t.owed_cents)}</dd></div></dl>
     ${report.balances?.[0] && report.balances[0].owed_cents !== t.owed_cents && html`<p class="note">Counting every pay period, you are owed ${money(report.balances[0].owed_cents)}.</p>`}
     ${people[0] ? html`<h2>By job</h2><section class="receipt">${jobLines(people[0].jobs)}</section>
-      <h2>Shifts</h2><ul class="list">${entries.map((e) => dated(e))}</ul>` : html`<p class="empty">Nothing earned in this pay period yet.</p>`}`;
+` : html`<p class="empty">No finished shifts in this pay period yet.</p>`}
+    ${entries.length > 0 && html`<h2>Shifts</h2>${byDay(entries)}`}
+    <button class="plain" data-act="addEntry">Add a missed shift</button>`;
 
   return html`${top}
-    ${others.length > 0 && html`<h2>Owed in total</h2><p class="muted">Every pay period added up, right now.</p>
+    ${others.length > 0 && html`<details class="older"><summary>You owe ${money((report.balances ?? []).reduce((n, p) => n + p.owed_cents, 0))} counting every pay period</summary>
       <ul class="list">${(report.balances ?? []).map((p) => html`<li class="item"><span class="grow"><strong>${p.name}</strong><small>${p.owed_cents < 0 ? 'Paid too much' : 'Owed'} ${money(Math.abs(p.owed_cents))}</small></span>
         ${p.owed_cents > 0 && html`<button class="plain" data-act="payBalance" data-id="${p.user_id}">Pay</button>`}</li>`)}</ul>
-      <h2>Other pay periods with money owed</h2><ul class="list">${others.map((p) => html`<li><button class="item" data-act="step" data-kind="pay" data-to="${p.start}">
-      <span class="grow">${range(p.start, p.end)}</span><span class="num">${money(p.owed_cents)}</span></button></li>`)}</ul>`}
+      <h3>Other pay periods</h3><ul class="list">${others.map((p) => html`<li><button class="item" data-act="step" data-kind="pay" data-to="${p.start}">
+      <span class="grow">${range(p.start, p.end)}</span><span class="num">${money(p.owed_cents)}</span></button></li>`)}</ul></details>`}
     <dl class="stats"><div><dt>${ended ? 'You owe' : 'You owe so far'}</dt><dd data-money="${t.owed_cents}">${money(t.owed_cents)}</dd></div>
       <div><dt>Total pay</dt><dd data-money="${t.pay_cents}">${money(t.pay_cents)}</dd></div><div><dt>Hours</dt><dd data-mins="${t.minutes}">${dur(t.minutes)}</dd></div></dl>
     ${entries.some((e) => !e.clock_out) && html`<h2>Still clocked in</h2><p class="muted">Not counted until they clock out.</p>
@@ -321,25 +307,25 @@ async function payView() {
         ${jobLines(p.jobs)}
         ${personShifts(p.user_id)}
         ${p.owed_cents > 0 && html`${p.paid_cents > 0 && paidSoFar(p.paid_cents, p.owed_cents)}
-          <button data-act="markPaid" data-id="${p.user_id}">Mark ${money(p.owed_cents)} as paid</button>
-          <button class="plain" data-act="payPart" data-id="${p.user_id}">Pay part of it</button>`}
+          <button data-act="payPerson" data-id="${p.user_id}">Pay ${money(p.owed_cents)}</button>`}
         ${p.owed_cents < 0 && html`<p class="note">Hours changed after you paid. ${p.name} got ${money(-p.owed_cents)} too much.</p>
           <button class="plain" data-act="markPaid" data-id="${p.user_id}">Mark as settled</button>`}
         ${p.owed_cents === 0 && p.pay_cents > 0 && html`<p class="stamp ${justPaid === p.user_id ? 'fresh' : ''}">Paid</p>`}
         ${p.paid_cents > 0 && html`<button class="link" data-act="undoPaid" data-id="${p.user_id}">Undo payments</button>`}</section>`)}
-      <h2>Total for each job</h2><section class="receipt">${jobLines(jobs)}</section>`
+      ${people.length > 1 && html`<h2>Total for each job</h2><section class="receipt">${jobLines(jobs)}</section>`}`
     : html`<p class="empty">Nobody has worked in this pay period yet.</p>`}
     ${own && html`<h2>Your own work</h2><section class="receipt">${jobLines(own.jobs)}${personShifts(own.user_id)}<p class="muted">Not counted in what you owe.</p></section>`}
+    <button class="plain" data-act="addEntry">Add a missed shift</button>
     ${entries.length > 0 && html`<a class="button plain" download href="/api${base()}/pay.csv?date=${period.start}">Download spreadsheet</a>`}`;
 }
-const dated = (e) => html`<li class="daylabel">${dayName(e.day)}</li>${shiftRow(e)}`;
+const byDay = (list) => html`<ul class="list">${list.map((e, i) => html`${e.day !== list[i - 1]?.day && html`<li class="daylabel">${dayName(e.day)}</li>`}${shiftRow(e)}`)}</ul>`;
 // One person's shifts right on their receipt, so the owner can fix them while checking pay
 function personShifts(uid) {
   const list = entries.filter((e) => e.user_id === uid && e.clock_out);
   const open = openPeople.has(uid);
   return html`<button class="plain fold" data-act="foldShifts" data-id="${uid}" aria-expanded="${String(open)}">
       <span>${open ? 'Hide shifts' : `Edit shifts (${list.length})`}</span></button>
-    <div class="folded" ${!open && html`hidden`}><ul class="list">${list.map((e) => dated(e))}</ul>
+    <div class="folded" ${!open && html`hidden`}>${byDay(list)}
       <button class="link" data-act="addEntry" data-who="${uid}">Add a missed shift</button></div>`;
 }
 actions.foldShifts = ({ id }, el) => {
@@ -354,11 +340,11 @@ const paidSoFar = (paid, left) => html`<div class="sofar"><progress value="${pai
   <p>Paid ${money(paid)} so far${left > 0 && `, ${money(left)} left`}</p></div>`;
 
 // Asks how much, then saves it. `what` says which shifts the money goes toward.
-function paySheet(title, note, owed, what, full) {
+function paySheet(title, note, owed, what) {
   const d = sheet(title, html`<form data-form="payment">
     <p>${money(owed)} owed. ${note}</p>
-    <label>Amount paid ($)<input name="amount" inputmode="decimal" autocomplete="off" value="${full ? (owed / 100).toFixed(2) : ''}" placeholder="20.00" required></label>
-    <p class="muted" aria-live="polite" data-left>Type less than the full amount to pay part of it.</p>
+    <label>Amount paid ($)<input name="amount" inputmode="decimal" autocomplete="off" value="${(owed / 100).toFixed(2)}" required></label>
+    <p class="muted" aria-live="polite" data-left>Paid them less? Change the amount and the rest stays owed.</p>
     <div class="row actions"><button>Save payment</button></div></form>`);
   payment = { ...what, paid: true, owed_cents: owed };
   $('[name=amount]', d).addEventListener('input', (e) => {
@@ -371,19 +357,21 @@ let payment;
 forms.payment = async (d) => {
   const amount = toCents(d.amount);
   await call('POST', '/pay/mark', { ...payment, amount_cents: amount });
+  if (amount === payment.owed_cents) justPaid = payment.user_id;
   await done(amount < payment.owed_cents ? `Saved. ${money(payment.owed_cents - amount)} still owed.` : 'Paid in full.');
+  justPaid = null;
 };
-actions.payPart = ({ id }) => {
+actions.payPerson = ({ id }) => {
   const p = person(id);
   paySheet(`Pay ${p.name}`, 'It goes to the oldest shifts in this pay period first.', p.owed_cents, { user_id: p.user_id, ...report.period });
 };
 actions.payBalance = ({ id }) => {
   const p = report.balances.find((x) => x.user_id === +id);
-  paySheet(`Pay ${p.name}`, 'This counts every pay period. It goes to the oldest shifts first.', p.owed_cents, { user_id: p.user_id }, true);
+  paySheet(`Pay ${p.name}`, 'This counts every pay period. It goes to the oldest shifts first.', p.owed_cents, { user_id: p.user_id });
 };
 actions.payShift = ({ id }) => {
   const e = entries.find((x) => x.id === +id);
-  paySheet(`Pay ${e.user_name}`, `This is only for ${e.job_name} on ${dayName(e.day)}.`, e.pay_cents - e.paid_cents, { user_id: e.user_id, entry_id: e.id }, true);
+  paySheet(`Pay ${e.user_name}`, `This is only for ${e.job_name} on ${dayName(e.day)}.`, e.pay_cents - e.paid_cents, { user_id: e.user_id, entry_id: e.id });
 };
 actions.undoShift = async ({ id }) => {
   const e = entries.find((x) => x.id === +id);
@@ -398,9 +386,7 @@ const mark = (p, paid) => call('POST', '/pay/mark', {
 const person = (id) => report.people.find((p) => p.user_id === +id);
 actions.markPaid = async ({ id }) => {
   await mark(person(id), true);
-  justPaid = +id;
-  await done('Marked as paid.');
-  justPaid = null;
+  await done('Settled.');
 };
 actions.undoPaid = async ({ id }) => {
   const p = person(id);
@@ -431,13 +417,13 @@ function manageView() {
     <h2>People</h2>${peopleList()}
     <h2>History</h2>
     <a class="button plain" href="${base()}/changes">See every clock in, clock out and edit</a>
-    <h2>Settings</h2>
+    <details><summary>Settings</summary>
     <form class="card" data-form="settings">
       <label>Business name<input name="name" value="${b.name}" maxlength="60" required></label>
       ${periodFields(b)}
       <label>Time zone<select name="timezone">${options([...new Set([b.timezone, ...Intl.supportedValuesOf('timeZone')])].map((z) => [z, z.replaceAll('_', ' ')]), b.timezone)}</select></label>
       <button>Save settings</button></form>
-    <button class="plain red" data-act="deleteBusiness">Delete this business</button>`;
+    <button class="plain red" data-act="deleteBusiness">Delete this business</button></details>`;
 }
 const peopleList = () => html`<ul class="list">${b.members.map((m) => html`<li class="item ${m.active ? '' : 'faded'}">
   <span class="grow"><strong>${m.name}</strong>${m.email && html`<small>${m.email}</small>`}</span>
