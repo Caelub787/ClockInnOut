@@ -144,7 +144,6 @@ test('edits are logged and paid shifts lock', async () => {
   assert.deepEqual((await dad('GET', `/b/${bid}`)).outstanding, []);
   await sam('PATCH', `/b/${bid}/entries/${e.id}`, { note: 'x' }, 403);
   await sam('DELETE', `/b/${bid}/entries/${e.id}`, undefined, 403);
-  await dad('DELETE', `/b/${bid}/entries/${e.id}`, undefined, 400);
 
   // Owner fixes a paid shift: only the difference is owed
   await dad('PATCH', `/b/${bid}/entries/${e.id}`, { rate_cents: 3000 });
@@ -152,6 +151,28 @@ test('edits are logged and paid shifts lock', async () => {
   // An earlier visit on a one time job that was already paid does not get paid twice
   await add(sam, once, '2026-02-10T09:00', '2026-02-10T10:00');
   assert.equal((await pay(dad, '2026-02-15')).totals.pay_cents, 0);
+});
+
+test('owner can fix and delete anyone\'s shifts', async () => {
+  const { id } = await add(sam, hourly, '2026-08-03T09:00', '2026-08-03T10:00');
+  await dad('PATCH', `/b/${bid}/entries/${id}`, { clock_out: '2026-08-03T12:00', job_id: daily });
+  assert.equal((await pay(dad, '2026-08-03')).totals.pay_cents, 4000);
+  await dad('POST', `/b/${bid}/pay/mark`, { user_id: sam.id, start: '2026-08-01', end: '2026-08-31', paid: true, owed_cents: 4000 });
+  await sam('DELETE', `/b/${bid}/entries/${id}`, undefined, 403);
+  await dad('DELETE', `/b/${bid}/entries/${id}`);
+  assert.equal((await pay(dad, '2026-08-03')).entries.length, 0);
+  const [log] = await dad('GET', `/b/${bid}/changes`);
+  assert.deepEqual([log.action, log.actor_name, log.user_name, log.details.paid], ['deleted', 'Dad', 'Sam', 4000]);
+
+  // Someone who forgot to clock out
+  await sam('POST', `/b/${bid}/punch`, { action: 'in', job_id: hourly });
+  await pool.query(`update entries set clock_in = clock_in - interval '3 hours' where clock_out is null`);
+  const [w] = (await dad('GET', `/b/${bid}`)).working;
+  assert.equal(w.job_id, hourly);
+  const wall = new Date(Date.now() - 3_600_000).toLocaleString('sv-SE', { timeZone: 'America/Chicago' }).slice(0, 16).replace(' ', 'T');
+  await dad('PATCH', `/b/${bid}/entries/${w.id}`, { clock_out: wall });
+  assert.equal((await sam('GET', `/b/${bid}`)).open, null);
+  await dad('DELETE', `/b/${bid}/entries/${w.id}`);
 });
 
 test('a raise leaves old shifts alone unless asked', async () => {

@@ -98,7 +98,8 @@ business.get('/', async (req, res) => {
       where m.business_id = $1 and (m.active or $2) order by m.active desc, lower(u.name)`, [biz.id, isOwner]),
     row(pool, `select id, job_id, clock_in, note from entries
       where business_id = $1 and user_id = $2 and clock_out is null and deleted_at is null`, [biz.id, req.user.id]),
-    isOwner ? rows(pool, `select e.id, e.user_id, u.name, j.name as job_name, j.color, e.clock_in
+    isOwner ? rows(pool, `select e.id, e.user_id, u.name, j.name as job_name, j.color, e.clock_in,
+        e.job_id, e.pay_type, e.rate_cents, e.note
       from entries e join users u on u.id = e.user_id join jobs j on j.id = e.job_id
       where e.business_id = $1 and e.clock_out is null and e.deleted_at is null and e.user_id <> $2
       order by e.clock_in`, [biz.id, req.user.id]) : [],

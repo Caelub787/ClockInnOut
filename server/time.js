@@ -172,11 +172,10 @@ time.patch('/entries/:eid', async (req, res) => {
 time.delete('/entries/:eid', async (req, res) => {
   await tx(async (db) => {
     const e = await lockEntry(db, req);
-    if (e.paid_at) throw bad('This shift was already paid. Undo the payment on the Pay page first.');
     await db.query('update entries set deleted_at = now() where id = $1', [e.id]);
     await logChange(db, req, {
       entryId: e.id, userId: e.user_id, action: 'deleted',
-      details: { job: e.job_name, clock_in: e.clock_in, clock_out: e.clock_out },
+      details: { job: e.job_name, clock_in: e.clock_in, clock_out: e.clock_out, ...(e.paid_cents && { paid: e.paid_cents }) },
     });
   });
   res.json({ ok: true });
